@@ -1,0 +1,36 @@
+{
+  "name": "hi2",
+  "version": "0.2.0",
+  "description": "Minimalist Pi-inspired CLI coding agent fused with Google Harness² recursive self-evolving Flavour engine.",
+  "type": "module",
+  "bin": {
+    "hi2": "./bin/hi2.ts"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "start": "node ./bin/hi2.ts",
+    "test": "node --test ./test/hi2.test.ts"
+  },
+  "author": "0xShahriar",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/0xShahriar/hi2.git"
+  },
+  "homepage": "https://github.com/0xShahriar/hi2#readme",
+  "bugs": {
+    "url": "https://github.com/0xShahriar/hi2/issues"
+  },
+  "keywords": [
+    "cli",
+    "ai-agent",
+    "coding-agent",
+    "pi-agent",
+    "harness2",
+    "flavour",
+    "self-improving",
+    "zero-dependencies"
+  ]
+}
