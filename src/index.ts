@@ -30,10 +30,12 @@ import {
   resolveDefaultModelConfig,
 } from "./providers.ts";
 import { SessionTree } from "./session.ts";
+import { applySetupChoices, isSetupCompleted, runSetupWizard } from "./setup.ts";
 import type { FlavourConfig, LLMProvider, ModelConfig } from "./types.ts";
 
 export {
   applyEditsToSnapshot,
+  applySetupChoices,
   classifyFlavourMode,
   compileSystemPrompt,
   createDefaultSnapshot,
@@ -47,6 +49,7 @@ export {
   getGlobalHi2Dir,
   HarnessStore,
   hydrateModelAuth,
+  isSetupCompleted,
   loadAuthStore,
   loadContextFiles,
   loadMergedConfig,
@@ -58,6 +61,7 @@ export {
   renderPromptTemplate,
   resolveDefaultModelConfig,
   runAgentTurn,
+  runSetupWizard,
   saveAuthKey,
   saveProjectConfig,
   SessionTree,

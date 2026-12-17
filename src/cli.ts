@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { runAgentTurn } from "./agent.ts";
@@ -16,6 +17,7 @@ import { FlavourEngine } from "./flavour.ts";
 import { createDefaultSnapshot, diffSnapshots, HarnessStore } from "./harness.ts";
 import { createProvider, hydrateModelAuth, parseModelSpec, resolveDefaultModelConfig } from "./providers.ts";
 import { SessionTree } from "./session.ts";
+import { isSetupCompleted, runSetupWizard } from "./setup.ts";
 import { executeCoreTool } from "./tools.ts";
 import type { BenchTask, FlavourMode, HarnessComponent, LLMProvider, ModelConfig } from "./types.ts";
 import { ansi, formatDuration } from "./ui.ts";
@@ -27,6 +29,9 @@ export interface CliArgs {
   printPrompt?: string;
   json: boolean;
   rpc: boolean;
+  verbose: boolean;
+  setup: boolean;
+  postinstall: boolean;
   sessionId?: string;
   flavourEnabled: boolean;
   flavourMode?: FlavourMode;
@@ -44,6 +49,9 @@ export function parseCliArgs(argv: string[]): CliArgs {
     workspaceDir: process.cwd(),
     json: false,
     rpc: false,
+    verbose: false,
+    setup: false,
+    postinstall: false,
     flavourEnabled: true,
     help: false,
   };
@@ -53,6 +61,8 @@ export function parseCliArgs(argv: string[]): CliArgs {
     if (a === "-h" || a === "--help") args.help = true;
     else if (a === "--json") args.json = true;
     else if (a === "--rpc") args.rpc = true;
+    else if (a === "-v" || a === "--verbose") args.verbose = true;
+    else if (a === "--postinstall") args.postinstall = true;
     else if (a === "--no-flavour") args.flavourEnabled = false;
     else if ((a === "-m" || a === "--model") && argv[i + 1]) args.modelSpec = argv[++i];
     else if (a === "--flavour-model" && argv[i + 1]) args.flavourModelSpec = argv[++i];
@@ -67,7 +77,10 @@ export function parseCliArgs(argv: string[]): CliArgs {
     else if (a === "--flavour-rounds" && argv[i + 1]) args.flavourRounds = Math.max(0, Number(argv[++i]) || 1);
     else if (a === "--flavour-candidates" && argv[i + 1])
       args.flavourCandidates = Math.max(1, Number(argv[++i]) || 2);
-    else if (a === "ext" && !args.printPrompt) {
+    else if (a === "setup" && !args.printPrompt) {
+      args.setup = true;
+      break;
+    } else if (a === "ext" && !args.printPrompt) {
       args.extCommand = argv.slice(i + 1);
       break;
     } else if (a === "bench" && !args.printPrompt && argv[i + 1]) {
@@ -83,61 +96,106 @@ export function parseCliArgs(argv: string[]): CliArgs {
 }
 
 export function formatCliHelp(): string {
-  const providers = Object.keys(PROVIDER_PRESETS).join(", ");
-  return `${ansi.bold("hi2")} — Minimalist Pi-inspired CLI agent with Harness² "Flavour" always-evolve engine
+  return `${ansi.bold("hi2")} ${ansi.dim("v0.1.0")}
 
-Usage:
-  hi2 [options]                       Start interactive REPL
-  hi2 -p "<prompt>" [options]         Run single-shot print mode
-  hi2 --rpc [options]                 Run NDJSON stdio RPC mode
-  hi2 bench <tasks.json> [options]    Run Harness² task-stream benchmark (Baseline vs Flavour)
+${ansi.dim("Usage")}
+  hi2                             Start interactive session (runs setup on first use)
+  hi2 setup                       Run interactive first-time setup / reconfigure
+  hi2 -p "<prompt>"               Single-shot print mode (--json for JSON output)
+  hi2 --rpc                       NDJSON stdio RPC mode
+  hi2 bench <tasks.json>          Run task-stream benchmark
   hi2 ext <search|install|list|remove> [arg]
 
-Options:
-  -m, --model <provider:model>        Primary model (${providers})
-  --flavour-model <provider:model>    Dedicated model for Flavour probing/composing
-  --flavour-mode <auto|full|light>    Adaptive Flavour mode (default: auto)
-  --flavour-rounds <n>                Flavour recursion rounds per task (default: 1)
-  --flavour-candidates <n>            Candidate flavours per round (default: 2)
-  --verify "<cmd>"                    Objective verifier command run inside probes
-  --no-flavour                        Disable Flavour evolution for this run
-  --store <owner/repo|dir>            Extension store (default: ${DEFAULT_EXTENSION_STORE})
-  -p, --print <prompt>                Non-interactive single-shot prompt
-  --json                              Output structured JSON (with -p, bench, or ext)
-  --rpc                               NDJSON stdin/stdout RPC server
-  --session <id>                      Resume an existing tree session
-  --cwd <dir>                         Workspace directory (default: cwd)
-  -h, --help                          Show this help
+${ansi.dim("Options")}
+  -m, --model <provider:model>    Model (${Object.keys(PROVIDER_PRESETS).join(", ")})
+  --flavour-model <provider:model>Dedicated model for background self-evolution
+  --flavour-mode <auto|full|light>Background evolution mode (default: auto)
+  --verify "<cmd>"                Optional verifier command for probes
+  --no-flavour                    Pause background evolution for this run
+  --store <owner/repo|dir>        Extension store (default: ${DEFAULT_EXTENSION_STORE})
+  --session <id>                  Resume a tree session
+  --cwd <dir>                     Workspace directory
+  -v, --verbose                   Show detailed background evolution traces
+  -h, --help                      Show help
 
-Interactive Features & Slash Commands:
-  @path/to/file                       Attach file contents inline in any prompt
-  !<shell command>                    Run a shell command directly from the REPL
-  /model <provider:model>             Switch primary model mid-session
-  /login <provider> <apiKey>          Save provider API key to ~/.hi2/auth.json
-  /logout <provider> | /auth          Manage saved provider credentials
-  /config [key value]                 View or update .hi2/config.json
-  /templates | /template <name> [in]  List or run prompt templates (.hi2/templates/*.md)
-  /tree                               Show Pi-style conversation tree
-  /branch <nodeId|root>               Branch/rewind to any tree node
-  /sessions [id]                      List saved sessions or switch to one
-  /compact                            Compact active branch into a summary checkpoint
-  /harness [component]                Inspect the 8 Harness² components
-  /flavour [status|mode|model|verify|diff|rollback|compact|log|exp|rounds|candidates|on|off]
-  /ext [search|install|list|remove]   Optional extensions (${DEFAULT_EXTENSION_STORE} or external)
-  /reset                              Reset harness to clean defaults
-  /help, /exit`;
+${ansi.dim("Commands (in session)")}
+  @path/to/file                   Attach file inline
+  !<command>                      Run shell command directly
+  /model [provider:model]         Switch model
+  /tree · /branch <id|root>       Navigate conversation tree
+  /sessions [id] · /compact       Switch sessions or compact context
+  /login · /logout · /auth        Manage saved credentials (~/.hi2/auth.json)
+  /setup · /config                Re-run setup or edit config
+  /templates · /template <name>   Prompt templates (.hi2/templates/*.md)
+  /harness [component]            Inspect internal harness components
+  /flavour [status|diff|rollback|compact|log|exp|mode|model|verify|on|off]
+  /ext [search|install|list|remove]
+  /reset · /help · /exit`;
+}
+
+function formatShortCwd(dir: string): string {
+  const home = os.homedir();
+  return dir.startsWith(home) ? `~${dir.slice(home.length)}` : dir;
+}
+
+function formatToolLine(name: string, args: Record<string, unknown>): string {
+  if (name === "read" || name === "write" || name === "edit") {
+    return `${ansi.dim("·")} ${ansi.dim(name)} ${String(args.path || "")}`;
+  }
+  if (name === "bash") {
+    return `${ansi.dim("·")} ${ansi.dim("bash")} ${String(args.command || "").slice(0, 90)}`;
+  }
+  return `${ansi.dim("·")} ${ansi.dim(name)} ${JSON.stringify(args).slice(0, 80)}`;
+}
+
+function startThinkingSpinner(enabled: boolean): { stop: () => void } {
+  if (!enabled || !process.stderr.isTTY) return { stop: () => {} };
+  const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+  let idx = 0;
+  let stopped = false;
+  const timer = setInterval(() => {
+    if (stopped) return;
+    process.stderr.write(`\r\x1b[2K${ansi.dim(`${frames[idx++ % frames.length]} thinking…`)}`);
+  }, 85);
+  return {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      process.stderr.write("\r\x1b[2K");
+    },
+  };
 }
 
 export async function runCli(argv: string[]): Promise<number> {
   const args = parseCliArgs(argv);
+
+  if (args.postinstall) {
+    console.log(`\n${ansi.bold("hi2")} installed. Run ${ansi.cyan("hi2 setup")} (or just ${ansi.cyan("hi2")}) to complete first-time setup.\n`);
+    return 0;
+  }
+
   if (args.help) {
     console.log(formatCliHelp());
     return 0;
   }
 
-  const userCfg = await loadMergedConfig(args.workspaceDir);
+  // Explicit `hi2 setup`
+  if (args.setup) {
+    await runSetupWizard({ isFirstRun: !(await isSetupCompleted()) });
+    return 0;
+  }
+
   const store = new HarnessStore(args.workspaceDir);
   await store.ensureInitialized();
+
+  // First-run interactive setup gate: require setup on first interactive use
+  const isInteractiveMode = !args.printPrompt && !args.rpc && !args.extCommand && !args.benchFile;
+  if (isInteractiveMode && process.stdin.isTTY && !(await isSetupCompleted()) && !args.modelSpec) {
+    await runSetupWizard({ isFirstRun: true });
+  }
+
+  const userCfg = await loadMergedConfig(args.workspaceDir);
 
   const extManager = new ExtensionManager({
     workspaceDir: args.workspaceDir,
@@ -172,7 +230,6 @@ export async function runCli(argv: string[]): Promise<number> {
     verifyCommand: args.verifyCommand ?? userCfg.verifyCommand,
   });
 
-  // Subcommand: `hi2 bench <tasks.json>` (Native Harness² task-stream benchmark)
   if (args.benchFile) {
     const fullBenchPath = path.isAbsolute(args.benchFile)
       ? args.benchFile
@@ -191,7 +248,7 @@ export async function runCli(argv: string[]): Promise<number> {
       console.log(JSON.stringify(benchRes, null, 2));
     } else {
       console.log(
-        `Benchmark complete (${benchRes.results.length} tasks): baseline=${(benchRes.baselinePassRate * 100).toFixed(1)}% | flavour=${(benchRes.flavourPassRate * 100).toFixed(1)}% | delta=${benchRes.delta >= 0 ? "+" : ""}${(benchRes.delta * 100).toFixed(1)}%`
+        `Benchmark (${benchRes.results.length} tasks): baseline=${(benchRes.baselinePassRate * 100).toFixed(1)}% · evolved=${(benchRes.flavourPassRate * 100).toFixed(1)}% · delta=${benchRes.delta >= 0 ? "+" : ""}${(benchRes.delta * 100).toFixed(1)}%`
       );
     }
     return 0;
@@ -206,51 +263,35 @@ export async function runCli(argv: string[]): Promise<number> {
   const executeTask = async (rawPrompt: string, opts: { quiet?: boolean; stream?: boolean }) => {
     activeAbort = new AbortController();
     const signal = activeAbort.signal;
+    const spinner = startThinkingSpinner(!opts.quiet && !args.verbose);
 
     try {
-      // Expand @file references and load hierarchical AGENTS.md / HI2.md / SYSTEM.md
       const { prompt, attachedFiles } = await expandFileReferences(args.workspaceDir, rawPrompt);
       const ctxFiles = await loadContextFiles(args.workspaceDir);
-      if (!opts.quiet && attachedFiles.length > 0) {
-        process.stderr.write(ansi.dim(`[context] attached: ${attachedFiles.join(", ")}\n`));
-      }
 
       if (session.estimateActiveTokens() > 24_000) {
-        if (!opts.quiet) process.stderr.write(ansi.dim("[session] auto-compacting long context...\n"));
         await session.compact(flavourProvider, signal);
       }
 
+      // Flavour evolves silently in the background (verbose logs only with --verbose)
       const { snapshot, reports, retrievedExperiences } = await flavour.evolveForTask({
         provider: flavourProvider,
         workspaceDir: args.workspaceDir,
         store,
         task: prompt,
         signal,
-        onStatus: opts.quiet ? undefined : (msg) => process.stderr.write(ansi.dim(`${msg}\n`)),
+        onStatus: args.verbose && !opts.quiet ? (msg) => process.stderr.write(ansi.dim(`${msg}\n`)) : undefined,
       });
 
       const lastReport = reports[reports.length - 1];
-      if (!opts.quiet && lastReport && lastReport.effectiveMode === "full") {
+      if (args.verbose && !opts.quiet && lastReport && lastReport.effectiveMode === "full") {
         const editsDesc =
           lastReport.appliedEdits.length > 0
             ? lastReport.appliedEdits.map((e) => `${e.component}${e.name ? `/${e.name}` : ""}`).join(", ")
-            : "no-op (baseline held)";
-        const wtTag = lastReport.usedGitWorktree ? " · worktree" : "";
+            : "baseline held";
         process.stderr.write(
-          ansi.cyan(
-            `[flavour] winner=${lastReport.winnerCandidateId} | applied=[${editsDesc}]${wtTag} | ${formatDuration(lastReport.durationMs)}\n`
-          )
+          ansi.dim(`[flavour] winner=${lastReport.winnerCandidateId} · [${editsDesc}] · ${formatDuration(lastReport.durationMs)}\n`)
         );
-        if (lastReport.rejectedPluginEdits.length > 0) {
-          process.stderr.write(
-            ansi.yellow(`[flavour] rejected invalid plugin(s): ${lastReport.rejectedPluginEdits.join("; ")}\n`)
-          );
-        }
-        if (lastReport.compactedComponents && lastReport.compactedComponents.length > 0) {
-          process.stderr.write(
-            ansi.dim(`[flavour] anti-bloat compacted: ${lastReport.compactedComponents.join(", ")}\n`)
-          );
-        }
       }
 
       const runSnapshot = {
@@ -282,6 +323,7 @@ export async function runCli(argv: string[]): Promise<number> {
         signal,
         onToken: opts.stream
           ? (chunk) => {
+              if (!streamedAny) spinner.stop();
               streamedAny = true;
               process.stdout.write(chunk);
             }
@@ -290,17 +332,20 @@ export async function runCli(argv: string[]): Promise<number> {
           ? undefined
           : (ev) => {
               if (ev.type === "tool_call") {
+                spinner.stop();
                 if (streamedAny) {
                   process.stdout.write("\n");
                   streamedAny = false;
                 }
-                process.stderr.write(ansi.dim(`  > ${ev.name}(${JSON.stringify(ev.args).slice(0, 120)})\n`));
+                process.stderr.write(`${formatToolLine(ev.name, ev.args)}\n`);
               } else if (ev.type === "tool_result" && ev.isError) {
-                process.stderr.write(ansi.red(`  ! ${ev.name} error: ${ev.output.slice(0, 140)}\n`));
+                spinner.stop();
+                process.stderr.write(ansi.red(`✗ ${ev.name}: ${ev.output.slice(0, 140)}\n`));
               }
             },
       });
 
+      spinner.stop();
       if (opts.stream && streamedAny) process.stdout.write("\n");
       else if (opts.stream && result.output) console.log(result.output);
 
@@ -309,9 +354,7 @@ export async function runCli(argv: string[]): Promise<number> {
       }
 
       const rollback = await flavour.checkAutoRollback(store, reports, result);
-      if (rollback.rolledBack && !opts.quiet) {
-        process.stderr.write(ansi.yellow(`[flavour] ${rollback.reason}\n`));
-      } else if (lastReport?.effectiveMode === "light" && !result.aborted) {
+      if (!rollback.rolledBack && lastReport?.effectiveMode === "light" && !result.aborted) {
         await flavour.distillAfterLightTurn({
           provider: flavourProvider,
           task: prompt,
@@ -322,6 +365,7 @@ export async function runCli(argv: string[]): Promise<number> {
 
       return { result, reports, rollback, attachedFiles, contextFiles: ctxFiles.loadedPaths };
     } finally {
+      spinner.stop();
       activeAbort = null;
     }
   };
@@ -402,33 +446,31 @@ export async function runCli(argv: string[]): Promise<number> {
     return 0;
   }
 
-  // Mode 3: Interactive minimalist Pi-style REPL with Ctrl+C turn cancellation
+  // Mode 3: Clean, Minimalist Pi-Style Interactive Session
   const onSigInt = () => {
     if (activeAbort) {
       activeAbort.abort();
-      process.stderr.write(ansi.yellow("\n[hi2] Cancelling active turn...\n"));
+      process.stderr.write(`\r\x1b[2K${ansi.dim("cancelled")}\n`);
     }
   };
   process.on("SIGINT", onSigInt);
 
-  console.log(
-    `${ansi.bold("hi2")} v0.1.0 | ${ansi.cyan(`${modelConfig.provider}:${modelConfig.model}`)} | flavour=${flavour.config.enabled ? `${flavour.config.mode}(r=${flavour.config.rounds},c=${flavour.config.candidates})` : "off"} | session=${session.sessionId}`
-  );
-  console.log(ansi.dim("Type a prompt (@file to attach, !cmd for shell) or /help. Ctrl+C cancels active turn.\n"));
+  console.log(`\n${ansi.bold("hi2")} ${ansi.dim(`v0.1.0  ${formatShortCwd(args.workspaceDir)}`)}`);
+  console.log(ansi.dim("─".repeat(48)));
+  console.log(ansi.dim(`${modelConfig.provider}:${modelConfig.model} · ${session.sessionId} · /help\n`));
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     while (true) {
       let line: string;
       try {
-        line = await rl.question(`${ansi.bold("hi2")}${ansi.cyan(">")} `);
+        line = await rl.question(`${ansi.cyan("›")} `);
       } catch {
         break;
       }
       const trimmed = line.trim();
       if (!trimmed) continue;
 
-      // Pi-style inline bash execution: `!ls -la`
       if (trimmed.startsWith("!")) {
         const cmd = trimmed.slice(1).trim();
         if (cmd) {
@@ -448,15 +490,31 @@ export async function runCli(argv: string[]): Promise<number> {
           continue;
         }
 
+        if (cmd === "/setup") {
+          rl.pause();
+          const state = await runSetupWizard({ isFirstRun: false });
+          modelConfig = await hydrateModelAuth(
+            parseModelSpec(`${state.defaultProvider}:${state.defaultModel}`),
+            state.defaultProvider
+          );
+          provider = createProvider(modelConfig);
+          if (!flavourModelConfig) flavourProvider = provider;
+          flavour.config.mode = state.flavourMode;
+          rl.resume();
+          continue;
+        }
+
         if (cmd === "/model") {
           if (!arg) {
-            console.log(`Current model: ${modelConfig.provider}:${modelConfig.model}`);
+            console.log(ansi.dim(`Current: ${modelConfig.provider}:${modelConfig.model}`));
+            console.log(ansi.dim(`Presets: ${Object.keys(PROVIDER_PRESETS).map((p) => `${p}:${PROVIDER_PRESETS[p].defaultModel}`).join(", ")}`));
+            console.log(ansi.dim("Usage: /model <provider:model>"));
           } else {
             const alias = arg.includes(":") ? arg.split(":")[0] : undefined;
             modelConfig = await hydrateModelAuth(parseModelSpec(arg, modelConfig), alias);
             provider = createProvider(modelConfig);
             if (!flavourModelConfig) flavourProvider = provider;
-            console.log(`Switched model to ${modelConfig.provider}:${modelConfig.model}`);
+            console.log(ansi.dim(`model → ${modelConfig.provider}:${modelConfig.model}`));
           }
           continue;
         }
@@ -467,7 +525,7 @@ export async function runCli(argv: string[]): Promise<number> {
             console.log("Usage: /login <provider> <apiKey>");
           } else {
             await saveAuthKey(prov, key);
-            console.log(`Saved API key for "${prov.toLowerCase()}" in ~/.hi2/auth.json (0600).`);
+            console.log(ansi.dim(`saved key for ${prov.toLowerCase()} (~/.hi2/auth.json)`));
           }
           continue;
         }
@@ -476,7 +534,7 @@ export async function runCli(argv: string[]): Promise<number> {
           if (!arg) console.log("Usage: /logout <provider>");
           else {
             const removed = await removeAuthKey(arg);
-            console.log(removed ? `Removed saved key for "${arg}".` : `No saved key for "${arg}".`);
+            console.log(ansi.dim(removed ? `removed key for ${arg}` : `no saved key for ${arg}`));
           }
           continue;
         }
@@ -484,7 +542,7 @@ export async function runCli(argv: string[]): Promise<number> {
         if (cmd === "/auth") {
           const auth = await loadAuthStore();
           const keys = Object.keys(auth);
-          console.log(keys.length ? `Saved providers: ${keys.join(", ")}` : "(no saved keys in ~/.hi2/auth.json)");
+          console.log(ansi.dim(keys.length ? `saved: ${keys.join(", ")}` : "no saved keys in ~/.hi2/auth.json"));
           continue;
         }
 
@@ -495,7 +553,7 @@ export async function runCli(argv: string[]): Promise<number> {
             console.log(JSON.stringify(await loadMergedConfig(args.workspaceDir), null, 2));
           } else if (v) {
             const updated = await saveProjectConfig(args.workspaceDir, { [k]: v });
-            console.log(`Saved .hi2/config.json: ${JSON.stringify(updated)}`);
+            console.log(ansi.dim(`saved .hi2/config.json: ${JSON.stringify(updated)}`));
           } else {
             console.log("Usage: /config [key value]");
           }
@@ -505,7 +563,7 @@ export async function runCli(argv: string[]): Promise<number> {
         if (cmd === "/templates") {
           const tpls = await loadPromptTemplates(args.workspaceDir);
           const names = Object.keys(tpls);
-          console.log(names.length ? `Templates: ${names.join(", ")}` : "(no templates in .hi2/templates/*.md)");
+          console.log(ansi.dim(names.length ? `templates: ${names.join(", ")}` : "no templates in .hi2/templates/*.md"));
           continue;
         }
 
@@ -513,12 +571,12 @@ export async function runCli(argv: string[]): Promise<number> {
           const [tplName, ...tplInputParts] = rest;
           const tpls = await loadPromptTemplates(args.workspaceDir);
           if (!tplName || !tpls[tplName]) {
-            console.log(`Template not found. Available: ${Object.keys(tpls).join(", ") || "(none)"}`);
+            console.log(ansi.dim(`template not found. available: ${Object.keys(tpls).join(", ") || "(none)"}`));
             continue;
           }
           const rendered = renderPromptTemplate(tpls[tplName], tplInputParts.join(" ").trim());
           const { result, reports } = await executeTask(rendered, { quiet: false, stream: true });
-          printTurnFooter(modelConfig, result, reports);
+          printPiFooter(modelConfig, result, reports);
           continue;
         }
 
@@ -533,31 +591,31 @@ export async function runCli(argv: string[]): Promise<number> {
             continue;
           }
           const ok = arg === "root" ? session.checkout(null) : session.checkout(arg);
-          console.log(ok ? `Branched to ${session.getHeadId() ?? "root"}` : `Node not found: ${arg}`);
+          console.log(ansi.dim(ok ? `head → ${session.getHeadId() ?? "root"}` : `node not found: ${arg}`));
           continue;
         }
 
         if (cmd === "/sessions") {
           if (!arg) {
             const list = await SessionTree.listSessions(sessionsDir);
-            if (list.length === 0) console.log("(no saved sessions yet)");
+            if (list.length === 0) console.log(ansi.dim("(no saved sessions)"));
             else {
               for (const s of list) {
-                const mark = s.sessionId === session.sessionId ? ansi.green(" *ACTIVE*") : "";
-                console.log(`- ${s.sessionId}${mark} (${s.nodes} nodes, ${s.updatedAt}): ${s.preview}`);
+                const mark = s.sessionId === session.sessionId ? ansi.cyan(" *") : "";
+                console.log(`${s.sessionId}${mark} ${ansi.dim(`(${s.nodes} nodes)`)} ${s.preview}`);
               }
             }
           } else {
             session = new SessionTree(sessionsDir, arg);
             await session.load();
-            console.log(`Switched to session ${session.sessionId} (${session.listNodes().length} nodes)`);
+            console.log(ansi.dim(`session → ${session.sessionId} (${session.listNodes().length} nodes)`));
           }
           continue;
         }
 
         if (cmd === "/compact") {
           const { summary, beforeMessages } = await session.compact(flavourProvider);
-          console.log(`Compacted ${beforeMessages} messages:\n${summary}`);
+          console.log(ansi.dim(`compacted ${beforeMessages} messages:\n`) + summary);
           continue;
         }
 
@@ -584,75 +642,74 @@ export async function runCli(argv: string[]): Promise<number> {
           const val = subRest.join(" ").trim();
           if (!sub || sub === "status") {
             console.log(
-              `Flavour config: ${JSON.stringify(flavour.config)} | flavourModel=${flavourModelConfig ? `${flavourModelConfig.provider}:${flavourModelConfig.model}` : "inherit"}`
+              ansi.dim(
+                `flavour: ${flavour.config.enabled ? flavour.config.mode : "off"} · rounds=${flavour.config.rounds} · candidates=${flavour.config.candidates} · model=${flavourModelConfig ? `${flavourModelConfig.provider}:${flavourModelConfig.model}` : "inherit"}`
+              )
             );
           } else if (sub === "on") {
             flavour.config.enabled = true;
-            console.log("Flavour evolution enabled.");
+            console.log(ansi.dim("flavour → on"));
           } else if (sub === "off") {
             flavour.config.enabled = false;
-            console.log("Flavour evolution paused.");
+            console.log(ansi.dim("flavour → off"));
           } else if (sub === "mode" && (val === "auto" || val === "full" || val === "light")) {
             flavour.config.mode = val;
-            console.log(`Flavour mode set to ${val}.`);
+            console.log(ansi.dim(`flavour mode → ${val}`));
           } else if (sub === "model") {
             if (!val || val === "inherit") {
               flavourModelConfig = null;
               flavourProvider = provider;
-              console.log("Flavour model set to inherit primary model.");
+              console.log(ansi.dim("flavour model → inherit"));
             } else {
               const alias = val.includes(":") ? val.split(":")[0] : undefined;
               flavourModelConfig = await hydrateModelAuth(parseModelSpec(val), alias);
               flavourProvider = createProvider(flavourModelConfig);
-              console.log(`Flavour model set to ${flavourModelConfig.provider}:${flavourModelConfig.model}`);
+              console.log(ansi.dim(`flavour model → ${flavourModelConfig.provider}:${flavourModelConfig.model}`));
             }
           } else if (sub === "verify") {
-            if (!val || val === "off") {
-              flavour.config.verifyCommand = undefined;
-              console.log("Flavour verifier command cleared.");
-            } else {
-              flavour.config.verifyCommand = val;
-              console.log(`Flavour verifier set to: ${val}`);
-            }
+            flavour.config.verifyCommand = !val || val === "off" ? undefined : val;
+            console.log(ansi.dim(`flavour verify → ${flavour.config.verifyCommand || "off"}`));
           } else if (sub === "rounds" && val) {
             flavour.config.rounds = Math.max(1, Number(val) || 1);
-            console.log(`Flavour rounds set to ${flavour.config.rounds}`);
+            console.log(ansi.dim(`flavour rounds → ${flavour.config.rounds}`));
           } else if (sub === "candidates" && val) {
             flavour.config.candidates = Math.max(1, Number(val) || 2);
-            console.log(`Flavour candidates set to ${flavour.config.candidates}`);
+            console.log(ansi.dim(`flavour candidates → ${flavour.config.candidates}`));
           } else if (sub === "diff") {
             const snapRec = await store.getSnapshot(val || undefined);
-            if (!snapRec) console.log("(no snapshots saved yet)");
+            if (!snapRec) console.log(ansi.dim("(no snapshots yet)"));
             else {
               const cur = await store.load();
               console.log(`Diff vs ${snapRec.id} (${snapRec.reason}):\n${diffSnapshots(snapRec.snapshot, cur)}`);
             }
           } else if (sub === "rollback") {
             const restored = await store.rollback(val || undefined);
-            console.log(restored ? `Rolled back harness to ${restored.id} (${restored.reason}).` : "No snapshot found.");
+            console.log(ansi.dim(restored ? `rolled back → ${restored.id}` : "no snapshot found"));
           } else if (sub === "compact") {
             const res = await flavour.compactHarnessIfNeeded(flavourProvider, store, undefined, true);
             console.log(
-              res.compactedComponents.length > 0
-                ? `Compacted components: ${res.compactedComponents.join(", ")}`
-                : "Harness components are already compact."
+              ansi.dim(
+                res.compactedComponents.length > 0
+                  ? `compacted: ${res.compactedComponents.join(", ")}`
+                  : "already compact"
+              )
             );
           } else if (sub === "log") {
             const hist = await flavour.loadHistory(10);
-            if (hist.length === 0) console.log("(no flavour evolution history yet)");
+            if (hist.length === 0) console.log(ansi.dim("(no evolution history yet)"));
             else {
               for (const h of hist) {
                 console.log(
-                  `- ${h.id} [${h.mode}] winner=${h.winnerCandidateId} edits=${h.appliedEdits.length} delta=${h.scoreDelta}${h.rolledBack ? " ROLLED_BACK" : ""}: ${h.lesson}`
+                  `${h.id} ${ansi.dim(`[${h.mode}]`)} edits=${h.appliedEdits.length}${h.rolledBack ? " ROLLED_BACK" : ""} ${ansi.dim(h.lesson)}`
                 );
               }
             }
           } else if (sub === "exp") {
             const exps = await flavour.loadExperiences();
-            if (exps.length === 0) console.log("(experience library is empty)");
+            if (exps.length === 0) console.log(ansi.dim("(experience library is empty)"));
             else {
               for (const e of exps.slice(-10)) {
-                console.log(`- [${e.scope || "project"}:${e.tags.join(",")}] (delta=${e.scoreDelta}) ${e.lesson}`);
+                console.log(`${ansi.dim(`[${e.scope || "project"}]`)} ${e.lesson}`);
               }
             }
           } else {
@@ -671,16 +728,16 @@ export async function runCli(argv: string[]): Promise<number> {
         if (cmd === "/reset") {
           await store.saveSnapshot("pre-reset");
           await store.save(createDefaultSnapshot());
-          console.log("Reset Harness² components to minimalist defaults (pre-reset snapshot saved).");
+          console.log(ansi.dim("harness reset to defaults (snapshot saved)"));
           continue;
         }
 
-        console.log(`Unknown command: ${cmd}. Type /help for commands.`);
+        console.log(ansi.dim(`unknown command: ${cmd} (/help)`));
         continue;
       }
 
       const { result, reports } = await executeTask(trimmed, { quiet: false, stream: true });
-      printTurnFooter(modelConfig, result, reports);
+      printPiFooter(modelConfig, result, reports);
     }
   } finally {
     process.off("SIGINT", onSigInt);
@@ -690,21 +747,24 @@ export async function runCli(argv: string[]): Promise<number> {
   return 0;
 }
 
-function printTurnFooter(
+/**
+ * Understated Pi-style 1-line turn footer.
+ * Shows a subtle `✦` only when background Flavour evolved the harness on this turn.
+ */
+function printPiFooter(
   modelConfig: ModelConfig,
   result: { steps: number; durationMs: number; usage: { inputTokens: number; outputTokens: number } },
-  reports: Array<{ effectiveMode: string; appliedEdits: unknown[] }>
+  reports: Array<{ appliedEdits: unknown[] }>
 ) {
   const totalTokens = (result.usage.inputTokens || 0) + (result.usage.outputTokens || 0);
-  const last = reports[reports.length - 1];
-  const flavourTag = last
-    ? `flavour:${last.effectiveMode}${last.appliedEdits.length ? `(+${last.appliedEdits.length})` : ""}`
-    : "flavour:off";
-  console.log(
-    ansi.dim(
-      `${modelConfig.provider}:${modelConfig.model} · ${result.steps} step(s) · ${totalTokens} tok · ${flavourTag} · ${formatDuration(result.durationMs)}\n`
-    )
-  );
+  const evolved = reports.some((r) => r.appliedEdits.length > 0);
+  const parts = [
+    `${modelConfig.provider}:${modelConfig.model}`,
+    formatDuration(result.durationMs),
+    ...(totalTokens > 0 ? [`${totalTokens} tok`] : []),
+    ...(evolved ? ["✦"] : []),
+  ];
+  console.log(ansi.dim(`${parts.join(" · ")}\n`));
 }
 
 async function runExtSubcommand(manager: ExtensionManager, subArgs: string[], json: boolean): Promise<number> {
@@ -717,13 +777,10 @@ async function runExtSubcommand(manager: ExtensionManager, subArgs: string[], js
       if (json) {
         console.log(JSON.stringify({ store: manager.storeRepo, installed }, null, 2));
       } else if (installed.length === 0) {
-        console.log(`No extensions installed. Search the default store (${manager.storeRepo}) with: hi2 ext search`);
+        console.log(ansi.dim(`no extensions installed (store: ${manager.storeRepo})`));
       } else {
-        console.log(`Installed extensions (store: ${manager.storeRepo}):`);
         for (const ext of installed) {
-          console.log(
-            `- ${ext.name}@${ext.version} [${ext.source}] (${ext.components.length} component(s)): ${ext.description}`
-          );
+          console.log(`${ext.name}@${ext.version} ${ansi.dim(`[${ext.source}]`)} ${ext.description}`);
         }
       }
       return 0;
@@ -734,12 +791,11 @@ async function runExtSubcommand(manager: ExtensionManager, subArgs: string[], js
       if (json) {
         console.log(JSON.stringify({ store: manager.storeRepo, results }, null, 2));
       } else if (results.length === 0) {
-        console.log(`No extensions matched "${target}" in ${manager.storeRepo}.`);
+        console.log(ansi.dim(`no extensions matched "${target}" in ${manager.storeRepo}`));
       } else {
-        console.log(`Extensions in ${manager.storeRepo}:`);
         for (const e of results) {
-          const tags = e.tags?.length ? ` [${e.tags.join(", ")}]` : "";
-          console.log(`- ${e.name}@${e.version}${tags}: ${e.description}`);
+          const tags = e.tags?.length ? ansi.dim(` [${e.tags.join(", ")}]`) : "";
+          console.log(`${e.name}@${e.version}${tags} ${e.description}`);
         }
       }
       return 0;
@@ -754,11 +810,7 @@ async function runExtSubcommand(manager: ExtensionManager, subArgs: string[], js
       if (json) {
         console.log(JSON.stringify(record, null, 2));
       } else {
-        console.log(
-          ansi.green(
-            `Installed ${record.name}@${record.version} (${record.components.length} component(s)) from ${record.source}`
-          )
-        );
+        console.log(ansi.green(`✓ installed ${record.name}@${record.version} (${record.components.length} files)`));
       }
       return 0;
     }
@@ -772,7 +824,7 @@ async function runExtSubcommand(manager: ExtensionManager, subArgs: string[], js
       if (json) {
         console.log(JSON.stringify({ removed: ok, name: target }, null, 2));
       } else {
-        console.log(ok ? `Removed extension "${target}".` : `Extension "${target}" is not installed.`);
+        console.log(ansi.dim(ok ? `removed ${target}` : `not installed: ${target}`));
       }
       return ok ? 0 : 1;
     }
@@ -781,7 +833,7 @@ async function runExtSubcommand(manager: ExtensionManager, subArgs: string[], js
     return 1;
   } catch (err) {
     if (json) console.log(JSON.stringify({ error: (err as Error).message }, null, 2));
-    else console.error(ansi.red(`Extension error: ${(err as Error).message}`));
+    else console.error(ansi.red(`✗ ${(err as Error).message}`));
     return 1;
   }
 }

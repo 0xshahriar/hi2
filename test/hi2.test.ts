@@ -666,3 +666,62 @@ test("10. Markdown docs, banner asset, and internal links/anchors integrity", as
     }
   }
 });
+
+test("11. Pi-style first-run setup wizard, --postinstall, and silent background Flavour UX", async () => {
+  const dir = await makeTempDir("hi2-setup-ws-");
+  const fakeHome = await makeTempDir("hi2-setup-home-");
+  const prevHome = process.env.HI2_HOME;
+  process.env.HI2_HOME = fakeHome;
+
+  try {
+    const { isSetupCompleted, runSetupWizard, loadAuthStore, loadMergedConfig } = await import("../src/index.ts");
+    const { PassThrough } = await import("node:stream");
+
+    assert.equal(await isSetupCompleted(), false);
+
+    // Simulate interactive user answering setup wizard (provider 10=mock, default model, mode 1=auto)
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let outBuf = "";
+    output.on("data", (d) => (outBuf += d.toString()));
+
+    const wizardPromise = runSetupWizard({ input, output, isFirstRun: true });
+    input.write("10\n"); // mock
+    input.write("\n"); // default mock-v1
+    input.write("1\n"); // auto
+    input.end();
+
+    const state = await wizardPromise;
+    assert.equal(state.defaultProvider, "mock");
+    assert.equal(state.defaultModel, "mock-v1");
+    assert.equal(state.flavourMode, "auto");
+    assert.equal(await isSetupCompleted(), true);
+    assert.match(outBuf, /First-time setup/);
+
+    const cfg = await loadMergedConfig(dir);
+    assert.equal(cfg.model, "mock:mock-v1");
+    assert.equal(cfg.flavourMode, "auto");
+    assert.ok(await loadAuthStore());
+
+    // Verify --postinstall prints clean onboarding notice
+    const { stdout: postOut } = await execFileAsync(process.execPath, [BIN_PATH, "--postinstall"], {
+      timeout: 5000,
+      env: { ...process.env, HI2_HOME: fakeHome },
+    });
+    assert.match(postOut, /hi2 setup/);
+
+    // Verify Pi-style silent background Flavour (stderr has zero [flavour] spam without --verbose)
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      [BIN_PATH, "--cwd", dir, "--flavour-mode", "full", "-p", "Refactor utility file"],
+      { timeout: 15_000, env: { ...process.env, HI2_HOME: fakeHome } }
+    );
+    assert.match(stdout, /Completed task/);
+    assert.ok(!stderr.includes("[flavour:full]"), `Expected silent Flavour UX, got stderr: ${stderr}`);
+  } finally {
+    if (prevHome === undefined) delete process.env.HI2_HOME;
+    else process.env.HI2_HOME = prevHome;
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(fakeHome, { recursive: true, force: true });
+  }
+});

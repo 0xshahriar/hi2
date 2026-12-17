@@ -88,12 +88,17 @@ Requires **Node.js 22.19+** (or Node 26+) — **zero `npm install` needed**.
 git clone https://github.com/0xShahriar/hi2.git
 cd hi2
 
-# Optional: link globally
+# Optional: link globally (runs postinstall onboarding notice)
 npm link
 
-# Start interactive REPL (auto-detects API keys from env or ~/.hi2/auth.json)
+# First-time setup (runs automatically on first `hi2` launch, or explicitly anytime)
+node ./bin/hi2.ts setup
+
+# Launch clean Pi-style interactive session
 node ./bin/hi2.ts
 ```
+
+> **Pi-Minimalist UX:** On first launch, `hi2` walks you through a fast interactive setup (provider, model, API key stored in `~/.hi2/auth.json`, and background Flavour mode). Inside sessions, **Flavour** evolves silently in the background — showing only a clean `›` prompt, understated `· read` / `· edit` / `· bash` tool lines, and a subtle `✦` in the footer when the harness improved. Pass `--verbose` or run `/flavour log` whenever you want to inspect the evolution trace.
 
 ### Usage Examples
 
@@ -148,6 +153,7 @@ const { result, reports } = await agent.prompt("Add unit tests for @src/utils.ts
 | `!<command>` | Run a shell command directly from the REPL |
 | `/model <provider:model>` | Hot-switch primary model mid-session |
 | `/login <provider> <key>` | Save API key to `~/.hi2/auth.json` (`0600`) |
+| `/setup` | Re-run the interactive first-time setup wizard |
 | `/logout <provider>` / `/auth` | Remove or inspect saved provider credentials |
 | `/config [key value]` | View or update persistent `.hi2/config.json` |
 | `/templates` / `/template <name>` | List or run prompt templates (`.hi2/templates/*.md`) |

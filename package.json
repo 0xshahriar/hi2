@@ -14,6 +14,8 @@
   },
   "scripts": {
     "start": "node ./bin/hi2.ts",
+    "setup": "node ./bin/hi2.ts setup",
+    "postinstall": "node ./bin/hi2.ts --postinstall",
     "test": "node --test ./test/hi2.test.ts"
   },
   "author": "0xShahriar",

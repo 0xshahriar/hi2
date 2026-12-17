@@ -19,6 +19,7 @@
 | `bin/hi2.ts` | Executable CLI entrypoint (`#!/usr/bin/env node`) |
 | `src/types.ts` | Shared TypeScript interfaces for providers, Harness² 8 components, Flavour, sessions, and extensions |
 | `src/config.ts` | Persistent `~/.hi2/config.json` + `.hi2/config.json`, `~/.hi2/auth.json` (`0600`), and 10 built-in provider presets |
+| `src/setup.ts` | Pi-style interactive first-run setup wizard (`hi2 setup`, `/setup`, and `postinstall` onboarding) |
 | `src/context.ts` | Hierarchical `AGENTS.md` / `HI2.md` / `SYSTEM.md` auto-loader, `@file` prompt expander, and `.hi2/templates/*.md` prompt templates |
 | `src/index.ts` | Programmatic TypeScript SDK (`createAgentSession()` and all core exports) |
 | `src/providers.ts` | Multi-provider native `fetch` client (`openai`, `gemini`, `anthropic`, `ollama`, `mock` + presets) with SSE streaming, `429`/`5xx` exponential backoff, and `AbortSignal` |
