@@ -725,3 +725,16 @@ test("11. Pi-style first-run setup wizard, --postinstall, and silent background 
     await fs.rm(fakeHome, { recursive: true, force: true });
   }
 });
+
+test("12. Real Pi Coding Agent runtime boots cleanly with native Harness² Flavour built-in", async () => {
+  const { createHi2Builtin } = await import("../src/index.ts");
+  const builtin = createHi2Builtin({ defaultFlavourMode: "auto" });
+  assert.equal(typeof builtin, "object");
+  assert.equal((builtin as { name: string }).name, "hi2-flavour");
+  assert.equal((builtin as { builtin?: boolean }).builtin, true);
+
+  const { stdout } = await execFileAsync(process.execPath, [BIN_PATH, "--help"], {
+    timeout: 20_000,
+  });
+  assert.match(stdout, /AI coding assistant with read, bash, edit, write tools/);
+});

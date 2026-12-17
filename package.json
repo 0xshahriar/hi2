@@ -37,5 +37,8 @@
     "flavour",
     "self-improving",
     "zero-dependencies"
-  ]
+  ],
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "^1.10.0"
+  }
 }

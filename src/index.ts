@@ -29,6 +29,7 @@ import {
   parseModelSpec,
   resolveDefaultModelConfig,
 } from "./providers.ts";
+import { createHi2Builtin, PiModelAdapter } from "./pi-flavour-core.ts";
 import { SessionTree } from "./session.ts";
 import { applySetupChoices, isSetupCompleted, runSetupWizard } from "./setup.ts";
 import type { FlavourConfig, LLMProvider, ModelConfig } from "./types.ts";
@@ -39,6 +40,7 @@ export {
   classifyFlavourMode,
   compileSystemPrompt,
   createDefaultSnapshot,
+  createHi2Builtin,
   createProvider,
   DEFAULT_EXTENSION_STORE,
   DEFAULT_FLAVOUR_CONFIG,
@@ -56,6 +58,7 @@ export {
   loadPromptTemplates,
   MockProvider,
   parseModelSpec,
+  PiModelAdapter,
   PROVIDER_PRESETS,
   removeAuthKey,
   renderPromptTemplate,
