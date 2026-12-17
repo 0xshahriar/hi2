@@ -1,6 +1,6 @@
 {
   "name": "hi2",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Minimalist Pi-inspired CLI coding agent fused with Google Harness² recursive self-evolving Flavour engine.",
   "type": "module",
   "bin": {

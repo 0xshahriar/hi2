@@ -350,7 +350,7 @@ export async function runCli(argv: string[]): Promise<number> {
   process.on("SIGINT", onSigInt);
 
   console.log(
-    `${ansi.bold("hi2")} v0.2.0 | ${ansi.cyan(`${modelConfig.provider}:${modelConfig.model}`)} | flavour=${flavour.config.enabled ? `${flavour.config.mode}(r=${flavour.config.rounds},c=${flavour.config.candidates})` : "off"} | session=${session.sessionId}`
+    `${ansi.bold("hi2")} v0.1.0 | ${ansi.cyan(`${modelConfig.provider}:${modelConfig.model}`)} | flavour=${flavour.config.enabled ? `${flavour.config.mode}(r=${flavour.config.rounds},c=${flavour.config.candidates})` : "off"} | session=${session.sessionId}`
   );
   console.log(ansi.dim("Type a prompt or /help for commands. Ctrl+C cancels an active turn.\n"));
 
