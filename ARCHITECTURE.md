@@ -18,7 +18,10 @@
 | :--- | :--- |
 | `bin/hi2.ts` | Executable CLI entrypoint (`#!/usr/bin/env node`) |
 | `src/types.ts` | Shared TypeScript interfaces for providers, Harness² 8 components, Flavour, sessions, and extensions |
-| `src/providers.ts` | Multi-provider native `fetch` client (`openai`, `gemini`, `anthropic`, `ollama`, `mock`) with SSE streaming, `429`/`5xx` exponential backoff, and `AbortSignal` |
+| `src/config.ts` | Persistent `~/.hi2/config.json` + `.hi2/config.json`, `~/.hi2/auth.json` (`0600`), and 10 built-in provider presets |
+| `src/context.ts` | Hierarchical `AGENTS.md` / `HI2.md` / `SYSTEM.md` auto-loader, `@file` prompt expander, and `.hi2/templates/*.md` prompt templates |
+| `src/index.ts` | Programmatic TypeScript SDK (`createAgentSession()` and all core exports) |
+| `src/providers.ts` | Multi-provider native `fetch` client (`openai`, `gemini`, `anthropic`, `ollama`, `mock` + presets) with SSE streaming, `429`/`5xx` exponential backoff, and `AbortSignal` |
 | `src/tools.ts` | Pi's 4 core tools (`read`, `write`, `edit`, `bash`) with truncation and `AbortSignal` cancellation |
 | `src/session.ts` | Append-only JSONL tree sessions (`.hi2/sessions/*.jsonl`) with `/tree`, `/branch`, `/sessions`, and branch-preserving `/compact` |
 | `src/harness.ts` | 8-component Harness² disk store (`.hi2/harness/`), `node --check` plugin syntax validator, hot-reload TS middleware loader, and hash-addressed rollback snapshots |

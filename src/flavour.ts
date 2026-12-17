@@ -13,6 +13,8 @@ import {
   validatePluginSyntax,
 } from "./harness.ts";
 import type {
+  BenchTask,
+  BenchTaskResult,
   ExperienceEntry,
   FlavourCandidate,
   FlavourConfig,
@@ -21,6 +23,7 @@ import type {
   HarnessSnapshot,
   LLMProvider,
   ProbeTrace,
+  TrajectoryStep,
 } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -616,6 +619,10 @@ Return ONLY valid JSON:
         }
         const plugins = await loadPluginsFromDir(probePluginsDir);
 
+        const trajectory: TrajectoryStep[] = [];
+        let curStep = 0;
+        const pendingCalls: Array<{ step: number; tool: string; argsPreview: string }> = [];
+
         const res = await runAgentTurn({
           provider,
           workspaceDir: isolated.dir,
@@ -625,6 +632,25 @@ Return ONLY valid JSON:
           userInput: `[PROBE TRIAL — analyze and execute concisely]\n${task}`,
           maxSteps: this.config.probeMaxSteps,
           signal,
+          onEvent: (ev) => {
+            if (ev.type === "step") curStep = ev.step;
+            else if (ev.type === "tool_call") {
+              pendingCalls.push({
+                step: curStep,
+                tool: ev.name,
+                argsPreview: JSON.stringify(ev.args).slice(0, 120),
+              });
+            } else if (ev.type === "tool_result") {
+              const call = pendingCalls.shift();
+              trajectory.push({
+                step: call?.step ?? curStep,
+                tool: ev.name,
+                argsPreview: call?.argsPreview ?? "",
+                isError: ev.isError,
+                resultPreview: ev.output.slice(0, 160),
+              });
+            }
+          },
         });
 
         // Objective signal 1: git diff --stat (when inside a git worktree)
@@ -675,6 +701,7 @@ Return ONLY valid JSON:
           verifyPassed,
           verifyOutput,
           pluginsLoaded: plugins.length,
+          trajectory,
           summary: `${res.succeeded ? "OK" : "FAIL"} | steps=${res.steps} | toolErrors=${res.toolErrors} | plugins=${plugins.length}${verifyTag} | ${res.durationMs}ms`,
         };
       } finally {
@@ -779,6 +806,74 @@ Return ONLY valid JSON:
     } catch {
       return { winnerCandidateId: "baseline", composedEdits: [], lesson: "", tags: [], scoreDelta: 0 };
     }
+  }
+
+  /**
+   * Native Harness² Task-Stream Benchmark Runner:
+   * Runs a stream of tasks sequentially with Harnessing-Level Recursion (accumulating
+   * Experience Library & evolved harness across tasks) and compares Baseline vs Flavour.
+   */
+  async runBenchmarkStream(opts: {
+    provider: LLMProvider;
+    workspaceDir: string;
+    store: HarnessStore;
+    tasks: BenchTask[];
+    signal?: AbortSignal;
+    onProgress?: (msg: string) => void;
+  }): Promise<{
+    results: BenchTaskResult[];
+    baselinePassRate: number;
+    flavourPassRate: number;
+    delta: number;
+  }> {
+    const results: BenchTaskResult[] = [];
+    const prevMode = this.config.mode;
+    const prevVerify = this.config.verifyCommand;
+    this.config.mode = "full";
+
+    try {
+      for (let i = 0; i < opts.tasks.length; i++) {
+        if (opts.signal?.aborted) break;
+        const t = opts.tasks[i];
+        this.config.verifyCommand = t.verifyCommand ?? prevVerify;
+        opts.onProgress?.(`[bench] (${i + 1}/${opts.tasks.length}) ${t.id}: ${t.prompt.slice(0, 70)}`);
+
+        const { reports } = await this.evolveForTask({
+          provider: opts.provider,
+          workspaceDir: opts.workspaceDir,
+          store: opts.store,
+          task: t.prompt,
+          signal: opts.signal,
+        });
+
+        const last = reports[reports.length - 1];
+        const base = last?.probes.find((p) => p.candidateId === "baseline");
+        const winner = last?.probes.find((p) => p.candidateId === last.winnerCandidateId) ?? base;
+
+        results.push({
+          taskId: t.id,
+          baselineSucceeded: base?.succeeded ?? false,
+          flavourSucceeded: winner?.succeeded ?? false,
+          baselineErrors: base?.toolErrors ?? 0,
+          flavourErrors: winner?.toolErrors ?? 0,
+          appliedEdits: last?.appliedEdits.length ?? 0,
+          lesson: last?.lesson ?? "",
+        });
+      }
+    } finally {
+      this.config.mode = prevMode;
+      this.config.verifyCommand = prevVerify;
+    }
+
+    const n = Math.max(1, results.length);
+    const baselinePassRate = results.filter((r) => r.baselineSucceeded).length / n;
+    const flavourPassRate = results.filter((r) => r.flavourSucceeded).length / n;
+    return {
+      results,
+      baselinePassRate,
+      flavourPassRate,
+      delta: Number((flavourPassRate - baselinePassRate).toFixed(4)),
+    };
   }
 }
 

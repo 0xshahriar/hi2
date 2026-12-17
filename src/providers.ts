@@ -1,3 +1,4 @@
+import { loadAuthStore, PROVIDER_PRESETS } from "./config.ts";
 import type {
   ChatMessage,
   ChatOptions,
@@ -15,15 +16,16 @@ export function parseModelSpec(spec: string, existing?: Partial<ModelConfig>): M
   const trimmed = spec.trim();
   const colonIdx = trimmed.indexOf(":");
   if (colonIdx > 0) {
-    const rawProvider = trimmed.slice(0, colonIdx).toLowerCase() as ProviderKind;
+    const rawPrefix = trimmed.slice(0, colonIdx).toLowerCase();
     const model = trimmed.slice(colonIdx + 1).trim();
-    if (["openai", "gemini", "anthropic", "ollama", "mock"].includes(rawProvider) && model) {
+    const preset = PROVIDER_PRESETS[rawPrefix];
+    if (preset && model) {
       return {
         ...existing,
-        provider: rawProvider,
+        provider: preset.kind,
         model,
-        apiKey: resolveApiKey(rawProvider, existing?.apiKey),
-        baseUrl: resolveBaseUrl(rawProvider, existing?.baseUrl),
+        apiKey: resolveApiKeyForPreset(rawPrefix, existing?.apiKey),
+        baseUrl: existing?.baseUrl ?? preset.baseUrl ?? resolveBaseUrl(preset.kind),
       };
     }
   }
@@ -35,6 +37,28 @@ export function parseModelSpec(spec: string, existing?: Partial<ModelConfig>): M
     apiKey: resolveApiKey(provider, existing?.apiKey),
     baseUrl: resolveBaseUrl(provider, existing?.baseUrl),
   };
+}
+
+function resolveApiKeyForPreset(presetName: string, explicit?: string): string | undefined {
+  if (explicit) return explicit;
+  const preset = PROVIDER_PRESETS[presetName];
+  if (!preset) return undefined;
+  for (const envVar of preset.envVars) {
+    if (process.env[envVar]) return process.env[envVar];
+  }
+  if (preset.kind === "ollama") return "ollama";
+  if (preset.kind === "mock") return "mock";
+  return undefined;
+}
+
+/**
+ * Hydrates a ModelConfig's apiKey from `~/.hi2/auth.json` if not set via env/CLI.
+ */
+export async function hydrateModelAuth(config: ModelConfig, presetAlias?: string): Promise<ModelConfig> {
+  if (config.apiKey || config.provider === "mock" || config.provider === "ollama") return config;
+  const auth = await loadAuthStore();
+  const key = (presetAlias && auth[presetAlias.toLowerCase()]) || auth[config.provider];
+  return key ? { ...config, apiKey: key } : config;
 }
 
 function inferProviderFromModel(model: string): ProviderKind {

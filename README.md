@@ -1,62 +1,65 @@
 <div align="center">
 
-# ⚡ hi2
+<img src="assets/banner.jpg" alt="hi2 — Minimalist CLI Agent · Self-Evolving Harness²" width="100%" />
 
-**Minimalist like Pi. Recursively self-evolving like Google Harness².**
+<br />
 
-*A zero-dependency TypeScript CLI coding agent with an always-evolving **Flavour** engine, tree-structured sessions, hot-loaded TS plugins, and a built-in Extension Store.*
-
+[![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-0ea5e9?style=flat-square)](https://github.com/0xShahriar/hi2/releases/tag/v0.1.0)
 [![Node.js >= 22.19](https://img.shields.io/badge/node-%3E%3D22.19-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-00c853?style=flat-square)](package.json)
 [![TypeScript Native](https://img.shields.io/badge/TypeScript-native%20strip-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-[![Extensions Store](https://img.shields.io/badge/extensions-0xShahriar%2Fhi2--extensions-8b5cf6?style=flat-square&logo=github)](https://github.com/0xShahriar/hi2-extensions)
 
-[Quick Start](#-quick-start) · [How Flavour Works](#-flavour-always-evolve-harness²) · [Extensions](#-extensions-store--external-installs) · [Architecture](ARCHITECTURE.md) · [Authoring Extensions](EXTENSIONS.md)
+**Minimalist like Pi. Recursively self-evolving like Google Harness².**  
+*Everything natively integrated — zero runtime dependencies, zero bloatware.*
+
+[Quick Start](#quick-start) · [What Is Built In](#what-is-built-in) · [Flavour Engine](#flavour-engine) · [Programmatic SDK](#programmatic-sdk) · [Extensions](#extensions) · [Architecture](ARCHITECTURE.md)
 
 </div>
 
 ---
 
-## ✨ Why `hi2`?
+## What Is Built In
 
-Most CLI coding agents either ship **bloated static harnesses** (thousands of lines of hardcoded prompts and heavy frameworks) or stay **too bare** to learn from mistakes across tasks.
+`hi2` does **not** outsource core intelligence to extensions. Both **Pi's full developer toolkit** and **Google Harness²'s full two-level recursive engine** are natively integrated into the zero-dependency TypeScript core:
 
-**`hi2`** fuses two ideas into a single zero-dependency codebase:
-
-| Layer | Inspired By | What `hi2` Gives You |
-| :--- | :--- | :--- |
-| **Minimal Core** | **Pi Agent** | 4 core tools (`read`, `write`, `edit`, `bash`), tiny system prompt, tree-structured JSONL sessions (`/tree`, `/branch`, `/compact`), native SSE streaming, `Ctrl+C` turn cancellation, and REPL / Print / JSON / RPC modes. |
-| **Self-Evolving Harness** | **Google Harness²** | 8 cleanly isolated editable components + **Flavour** — an always-evolving `Propose → Probe → Compose` recursion loop with git worktree sandboxing, live plugin validation, auto-rollback, anti-bloat pruning, and a Global + Project Experience Library. |
-| **Extensible Ecosystem** | **Pi + Harness²** | Default store at [`0xShahriar/hi2-extensions`](https://github.com/0xShahriar/hi2-extensions) plus one-command installs from any GitHub repo, HTTPS URL, or local directory/file. |
+| Layer | Built-In Capabilities |
+| :--- | :--- |
+| **Pi Minimalist Core** | 4 core tools (`read`, `write`, `edit`, `bash`), tiny system prompt, hierarchical `AGENTS.md` / `HI2.md` / `SYSTEM.md` auto-loading, `@path/to/file` inline file attachments, `!cmd` inline shell execution, prompt templates (`.hi2/templates/*.md`), persistent `/login` (`~/.hi2/auth.json`) & `/config`, 10 built-in provider presets (`gemini`, `openai`, `anthropic`, `openrouter`, `deepseek`, `groq`, `mistral`, `xai`, `ollama`, `mock`), tree-structured JSONL sessions (`/tree`, `/branch`, `/sessions`, `/compact`), native SSE streaming, `Ctrl+C` turn cancellation, and REPL / Print / JSON / RPC / SDK modes. |
+| **Google Harness² ("Flavour")** | All 8 isolated editable components (`system_prompt`, `guardrails`, `memory`, `tool_guidance`, `skills`, `scripts`, `subagents`, `plugins`), adaptive **always-evolve** `Propose → Probe → Compose` recursion (`auto` / `full` / `light`), full step-by-step **trajectory capture** for contrastive evaluation without a ground-truth answer key, detached **Git worktree** sandboxing, live candidate plugin probing + `node --check` syntax gate, `--verify` objective scoring, pre-commit snapshots + `/flavour diff` + `/flavour rollback` + **auto-rollback**, anti-bloat compaction, Global + Project Experience Library, and a built-in task-stream benchmark runner (`hi2 bench`). |
+| **Optional Extensions** | Clean optional extension manager defaulting to [`0xShahriar/hi2-extensions`](https://github.com/0xShahriar/hi2-extensions), plus external installs from any GitHub repo, HTTPS URL, or local directory/file. |
 
 ---
 
-## 🧠 Architecture at a Glance
+## Architecture at a Glance
 
 ```text
-User Prompt ──► Flavour Engine (Adaptive: auto | full | light)
-                   ├─ 1. Retrieve   Global (~/.hi2) + Project (.hi2) Experience Library
-                   ├─ 2. Propose    Targeted edits across 8 isolated Harness² components
-                   ├─ 3. Probe      Parallel Git worktree / temp sandbox + live TS plugins + --verify
-                   ├─ 4. Compose    Contrastive selection (no answer key needed) + syntax validation
-                   └─ 5. Commit     Save rollback snapshot ─► prune bloat ─► distill Experience
-                         │
-                         ▼
-                Pi Minimalist Loop (Native SSE + 429/5xx Retry + Ctrl+C Abort)
-                   ├─ Core Tools : read · write · edit · bash (+ run_script / delegate_subagent)
-                   ├─ Middleware : Hot-loaded .hi2/harness/plugins/*.ts
-                   ├─ History    : Tree-structured .hi2/sessions/*.jsonl (/tree, /branch, /compact)
-                   └─ Guard      : Auto-rollback if live run regresses vs baseline probe
+User Prompt (@file expanded + AGENTS.md/SYSTEM.md loaded)
+   │
+   ▼
+Flavour Engine (Adaptive: auto | full | light)
+   ├─ 1. Retrieve   Global (~/.hi2) + Project (.hi2) Experience Library
+   ├─ 2. Propose    Targeted edits across 8 isolated Harness² components
+   ├─ 3. Probe      Parallel Git worktree / temp sandbox + live TS plugins
+   │                + step-by-step tool trajectory + git diff + --verify
+   ├─ 4. Compose    Contrastive trajectory evaluation (no answer key needed)
+   └─ 5. Commit     Save rollback snapshot ─► prune bloat ─► distill Experience
+         │
+         ▼
+Pi Minimalist Loop (Native SSE + 429/5xx Retry + Ctrl+C Abort)
+   ├─ Core Tools : read · write · edit · bash (+ run_script / delegate_subagent)
+   ├─ Middleware : Hot-loaded .hi2/harness/plugins/*.ts
+   ├─ History    : Tree-structured .hi2/sessions/*.jsonl (/tree, /branch, /compact)
+   └─ Guard      : Auto-rollback if live run regresses vs baseline probe
 ```
 
-> See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete technical deep-dive.
+> Full technical deep-dive: [ARCHITECTURE.md](ARCHITECTURE.md)
 
 ---
 
-## 🔥 Flavour: Always-Evolve Harness²
+## Flavour Engine
 
-Instead of stuffing rules into one giant system prompt, `hi2` isolates **8 editable components** in `.hi2/harness/`:
+Instead of bloating a single system prompt, `hi2` isolates **8 editable Harness² components** inside `.hi2/harness/`:
 
 1. `system_prompt.md` — Core minimalist behavior
 2. `guardrails.md` — Safety & mistake-prevention rules
@@ -67,48 +70,17 @@ Instead of stuffing rules into one giant system prompt, `hi2` isolates **8 edita
 7. `subagents/*.json` — Specialized delegated helpers (`delegate_subagent`)
 8. `plugins/*.ts` — Hot-loaded TypeScript middleware (`beforeModel`, `afterModel`, `beforeTool`, `afterTool`, `onError`)
 
-### Key Flavour Capabilities
-- **Adaptive Modes (`--flavour-mode auto|full|light`)**: `auto` keeps simple queries fast (*light* experience seeding + post-turn distillation) and automatically runs *full* `Propose → Probe → Compose` on coding, debugging, and multi-step tasks.
-- **Dual-Model Routing (`--flavour-model`)**: Use a fast/cheap model for Flavour probing and your strongest model for live execution.
-- **Git Worktree Probing + `--verify`**: Probes run in detached git worktrees (falling back to shallow temp copies) with `git diff --stat` and optional `--verify "npm test"` pass/fail signals.
-- **Snapshots, Diff & Auto-Rollback**: Every commit saves a snapshot; `/flavour diff` and `/flavour rollback` work like `git revert` for your harness, and regressions auto-rollback.
-- **Anti-Bloat Compaction**: Automatically merges duplicates and prunes stale rules when components pass their line budget (or run `/flavour compact`).
+### Built-In Benchmark Runner (`hi2 bench`)
 
----
-
-## 🧩 Extensions (Store + External Installs)
-
-`hi2` ships with an Extension Manager connected by default to **[`0xShahriar/hi2-extensions`](https://github.com/0xShahriar/hi2-extensions)** — and supports installing external extensions from anywhere:
+Evaluate Harnessing-Level Recursion across a stream of tasks (comparing Baseline vs. Flavour-evolved):
 
 ```bash
-# Search the default extension store (0xShahriar/hi2-extensions)
-hi2 ext search
-hi2 ext search security
-
-# Install from the default store by name
-hi2 ext install tdd-guard
-
-# Install from ANY external GitHub repo or subpath
-hi2 ext install owner/my-hi2-extension
-hi2 ext install owner/repo/extensions/reviewer
-
-# Install from a direct HTTPS URL (manifest, .ts plugin, or .md skill)
-hi2 ext install https://example.com/my-plugin.ts
-
-# Install from a local directory or single file
-hi2 ext install ./my-local-ext
-
-# List or remove installed extensions
-hi2 ext list
-hi2 ext remove tdd-guard
+node ./bin/hi2.ts bench ./tasks.json -m gemini:gemini-2.5-flash --json
 ```
-
-> Override the default store anytime with `--store owner/repo` or `HI2_EXTENSION_STORE`.
-> Want to publish your own extension? Read [EXTENSIONS.md](EXTENSIONS.md).
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 Requires **Node.js 22.19+** (or Node 26+) — **zero `npm install` needed**.
 
@@ -119,59 +91,96 @@ cd hi2
 # Optional: link globally
 npm link
 
-# Start interactive REPL (auto-detects GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY / Ollama)
+# Start interactive REPL (auto-detects API keys from env or ~/.hi2/auth.json)
 node ./bin/hi2.ts
 ```
 
 ### Usage Examples
 
 ```bash
-# Specify provider & model explicitly
+# Pick any of the 10 built-in provider presets
 node ./bin/hi2.ts -m gemini:gemini-2.5-flash
+node ./bin/hi2.ts -m deepseek:deepseek-chat
+node ./bin/hi2.ts -m openrouter:anthropic/claude-sonnet-4
 
 # Dual-model routing + objective verifier command
-node ./bin/hi2.ts -m anthropic:claude-sonnet-4-20250514 --flavour-model gemini:gemini-2.5-flash --verify "npm test"
+node ./bin/hi2.ts -m anthropic:claude-sonnet-4-20250514 \
+  --flavour-model gemini:gemini-2.5-flash \
+  --verify "npm test"
 
-# Single-shot print mode (streams live tokens)
-node ./bin/hi2.ts -m openai:gpt-4o-mini -p "Add unit tests for src/utils.ts"
+# Single-shot print mode with @file attachment (streams live tokens)
+node ./bin/hi2.ts -m openai:gpt-4o-mini -p "Review @src/cli.ts and suggest improvements"
 
 # Machine-readable JSON mode (great for CI/CD)
 node ./bin/hi2.ts -m mock:v1 -p "Inspect the workspace" --json
 
-# NDJSON stdio RPC server (for editor / pipeline integrations)
+# NDJSON stdio RPC server
 node ./bin/hi2.ts --rpc
 ```
 
 ---
 
-## ⌨️ Interactive Slash Commands
+## Programmatic SDK
 
-| Command | Description |
-| :--- | :--- |
-| `/model <provider:model>` | Hot-switch primary model mid-session (`gemini`, `openai`, `anthropic`, `ollama`, `mock`) |
-| `/tree` | Render Pi-style ASCII conversation tree |
-| `/branch <nodeId\|root>` | Jump/rewind to any previous node and branch from there |
-| `/sessions [id]` | List saved tree sessions or switch to another session |
-| `/compact` | Compact the active branch into a branch-preserving summary checkpoint |
-| `/harness [component]` | Inspect all 8 Harness² components (or print one component) |
-| `/flavour [subcommand]` | `status`, `mode <auto\|full\|light>`, `model <spec\|inherit>`, `verify <cmd\|off>`, `diff [id]`, `rollback [id]`, `compact`, `log`, `exp`, `rounds <n>`, `candidates <n>`, `on`, `off` |
-| `/ext [subcommand]` | `search [query]`, `install <source>`, `list`, `remove <name>` |
-| `/reset` | Save snapshot and reset `.hi2/harness/` to clean Pi-minimalist defaults |
-| `/help`, `/exit` | Show help or exit (`Ctrl+C` cancels an active turn without quitting) |
+Embed `hi2` directly inside any Node.js / TypeScript app:
+
+```ts
+import { createAgentSession } from "hi2";
+
+const agent = await createAgentSession({
+  workspaceDir: process.cwd(),
+  model: "gemini:gemini-2.5-flash",
+  flavour: { mode: "auto", rounds: 1, candidates: 2 },
+});
+
+const { result, reports } = await agent.prompt("Add unit tests for @src/utils.ts", {
+  onToken: (chunk) => process.stdout.write(chunk),
+});
+```
 
 ---
 
-## 🧪 Testing
+## Interactive Commands
+
+| Input / Command | Description |
+| :--- | :--- |
+| `@path/to/file` | Inline file attachment in any prompt |
+| `!<command>` | Run a shell command directly from the REPL |
+| `/model <provider:model>` | Hot-switch primary model mid-session |
+| `/login <provider> <key>` | Save API key to `~/.hi2/auth.json` (`0600`) |
+| `/logout <provider>` / `/auth` | Remove or inspect saved provider credentials |
+| `/config [key value]` | View or update persistent `.hi2/config.json` |
+| `/templates` / `/template <name>` | List or run prompt templates (`.hi2/templates/*.md`) |
+| `/tree` / `/branch <id\|root>` | Inspect conversation tree or branch/rewind to any node |
+| `/sessions [id]` / `/compact` | List/switch sessions or compact active branch |
+| `/harness [component]` | Inspect all 8 Harness² components |
+| `/flavour [subcommand]` | `status`, `mode`, `model`, `verify`, `diff`, `rollback`, `compact`, `log`, `exp`, `rounds`, `candidates`, `on`, `off` |
+| `/ext [subcommand]` | `search`, `install`, `list`, `remove` |
+| `/reset` / `/help` / `/exit` | Reset harness (with snapshot), show help, or quit |
+
+---
+
+## Extensions
+
+Core capabilities are 100% built-in. For optional community add-ons, `hi2` connects by default to [`0xShahriar/hi2-extensions`](https://github.com/0xShahriar/hi2-extensions) and supports any external source:
+
+```bash
+hi2 ext search
+hi2 ext install tdd-guard                  # Default store (0xShahriar/hi2-extensions)
+hi2 ext install owner/my-hi2-ext           # Any external GitHub repo or subpath
+hi2 ext install https://example.com/p.ts   # Direct HTTPS manifest, plugin, or skill
+hi2 ext install ./local-ext                # Local directory or file
+```
+
+> Authoring & publishing guide: [EXTENSIONS.md](EXTENSIONS.md)
+
+---
+
+## Testing & Contributing
 
 ```bash
 npm test
 ```
 
-Runs the built-in `node:test` suite covering core tools, tree sessions & compaction, 8-component store, live plugin syntax validation & middleware, SSE streaming & retries, Flavour adaptive modes + worktrees + auto-rollback + pruning, Extension Store & external installs, and end-to-end CLI modes.
-
----
-
-## 🤝 Contributing & License
-
-- Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
+- Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 - Released under the [MIT License](LICENSE) © 0xShahriar.

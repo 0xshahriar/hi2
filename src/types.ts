@@ -112,6 +112,14 @@ export interface FlavourCandidate {
   edits: HarnessEdit[];
 }
 
+export interface TrajectoryStep {
+  step: number;
+  tool: string;
+  argsPreview: string;
+  isError: boolean;
+  resultPreview: string;
+}
+
 export interface ProbeTrace {
   candidateId: string;
   title: string;
@@ -125,7 +133,24 @@ export interface ProbeTrace {
   verifyPassed?: boolean;
   verifyOutput?: string;
   pluginsLoaded?: number;
+  trajectory: TrajectoryStep[];
   summary: string;
+}
+
+export interface BenchTask {
+  id: string;
+  prompt: string;
+  verifyCommand?: string;
+}
+
+export interface BenchTaskResult {
+  taskId: string;
+  baselineSucceeded: boolean;
+  flavourSucceeded: boolean;
+  baselineErrors: number;
+  flavourErrors: number;
+  appliedEdits: number;
+  lesson: string;
 }
 
 export interface ExperienceEntry {

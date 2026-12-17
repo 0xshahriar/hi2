@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "Minimalist Pi-inspired CLI coding agent fused with Google Harness² recursive self-evolving Flavour engine.",
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "bin": {
     "hi2": "./bin/hi2.ts"
   },

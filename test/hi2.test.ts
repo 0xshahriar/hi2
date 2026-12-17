@@ -547,8 +547,122 @@ test("8. CLI end-to-end: print --json with dual-model + --verify, ext CLI, and -
     assert.equal(rpcParsed.id, "req_1");
     assert.equal(rpcParsed.succeeded, true);
     assert.match(rpcParsed.output, /mock:rpc-v1/);
+
+    // Verify `hi2 bench <tasks.json> --json`
+    const benchFile = path.join(dir, "tasks.json");
+    await fs.writeFile(
+      benchFile,
+      JSON.stringify([
+        { id: "t1", prompt: "Refactor utility function and run verification", verifyCommand: "node -e 'process.exit(0)'" },
+      ]),
+      "utf8"
+    );
+    const { stdout: benchOut } = await execFileAsync(
+      process.execPath,
+      [BIN_PATH, "--cwd", dir, "-m", "mock:bench-v1", "--json", "bench", benchFile],
+      { timeout: 15_000, env }
+    );
+    const benchParsed = JSON.parse(benchOut) as { results: Array<{ taskId: string; flavourSucceeded: boolean }>; flavourPassRate: number };
+    assert.equal(benchParsed.results.length, 1);
+    assert.equal(benchParsed.results[0].taskId, "t1");
+    assert.equal(benchParsed.flavourPassRate, 1);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("9. Native Pi core: SDK createAgentSession, AGENTS.md, @file refs, templates, auth & config", async () => {
+  const dir = await makeTempDir("hi2-sdk-");
+  const fakeHome = await makeTempDir("hi2-home-");
+  const prevHome = process.env.HI2_HOME;
+  process.env.HI2_HOME = fakeHome;
+
+  try {
+    const sdk = await import("../src/index.ts");
+
+    // Auth store & provider presets
+    await sdk.saveAuthKey("deepseek", "sk-test-123");
+    const auth = await sdk.loadAuthStore();
+    assert.equal(auth.deepseek, "sk-test-123");
+    const dsCfg = await sdk.hydrateModelAuth(sdk.parseModelSpec("deepseek:deepseek-chat"), "deepseek");
+    assert.equal(dsCfg.apiKey, "sk-test-123");
+    assert.equal(dsCfg.baseUrl, "https://api.deepseek.com/v1");
+    assert.equal(await sdk.removeAuthKey("deepseek"), true);
+
+    // Project config
+    await sdk.saveProjectConfig(dir, { flavourMode: "light" });
+    const mergedCfg = await sdk.loadMergedConfig(dir);
+    assert.equal(mergedCfg.flavourMode, "light");
+
+    // AGENTS.md + @file + prompt templates
+    await fs.writeFile(path.join(dir, "AGENTS.md"), "Always prefer pure functions.", "utf8");
+    await fs.writeFile(path.join(dir, "sample.txt"), "hello from attached file", "utf8");
+    await fs.mkdir(path.join(dir, ".hi2", "templates"), { recursive: true });
+    await fs.writeFile(path.join(dir, ".hi2", "templates", "review.md"), "Review carefully:\n{{input}}", "utf8");
+
+    const ctxFiles = await sdk.loadContextFiles(dir);
+    assert.equal(ctxFiles.agentsInstructions.length, 1);
+    const expanded = await sdk.expandFileReferences(dir, "Check @sample.txt please");
+    assert.deepEqual(expanded.attachedFiles, ["sample.txt"]);
+    assert.match(expanded.prompt, /hello from attached file/);
+
+    const tpls = await sdk.loadPromptTemplates(dir);
+    assert.equal(sdk.renderPromptTemplate(tpls.review, "src/a.ts"), "Review carefully:\nsrc/a.ts");
+
+    // Programmatic SDK session
+    const agent = await sdk.createAgentSession({ workspaceDir: dir, model: "mock:sdk-v1", flavour: { mode: "light" } });
+    const { result } = await agent.prompt("Inspect @sample.txt");
+    assert.equal(result.succeeded, true);
+    assert.match(result.output, /mock:sdk-v1/);
+  } finally {
+    if (prevHome === undefined) delete process.env.HI2_HOME;
+    else process.env.HI2_HOME = prevHome;
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("10. Markdown docs, banner asset, and internal links/anchors integrity", async () => {
+  const repoDir = "/storage/emulated/0/antigravity/hi2";
+  const mdFiles = ["README.md", "ARCHITECTURE.md", "EXTENSIONS.md", "CONTRIBUTING.md"];
+
+  for (const file of mdFiles) {
+    const content = await fs.readFile(path.join(repoDir, file), "utf8");
+
+    // Extract heading slugs (GitHub-style)
+    const slugs = new Set<string>();
+    for (const line of content.split(/\r?\n/)) {
+      const m = line.match(/^#{1,6}\s+(.+)$/);
+      if (!m) continue;
+      const slug = m[1]
+        .trim()
+        .toLowerCase()
+        .replace(/[^\w\s-]/g, "")
+        .replace(/\s+/g, "-");
+      slugs.add(slug);
+    }
+
+    // Check markdown links `[text](target)`
+    for (const match of content.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+      const target = match[1].trim();
+      if (/^https?:\/\//i.test(target) || target.startsWith("mailto:")) continue;
+      if (target.startsWith("#")) {
+        const anchor = target.slice(1);
+        assert.ok(slugs.has(anchor), `Broken anchor "${target}" in ${file}`);
+      } else {
+        const [relFile] = target.split("#");
+        const full = path.resolve(repoDir, relFile);
+        await assert.doesNotReject(() => fs.access(full), `Broken relative link "${target}" in ${file}`);
+      }
+    }
+
+    // Check HTML <img src="...">
+    for (const match of content.matchAll(/<img[^>]+src="([^"]+)"/g)) {
+      const src = match[1].trim();
+      if (/^https?:\/\//i.test(src)) continue;
+      const full = path.resolve(repoDir, src);
+      await assert.doesNotReject(() => fs.access(full), `Missing image "${src}" in ${file}`);
+    }
   }
 });
