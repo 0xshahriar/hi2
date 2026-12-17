@@ -1,10 +1,15 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionContext,
   InlineExtension,
 } from "@earendil-works/pi-coding-agent";
-import { completeSimple } from "@earendil-works/pi-ai/compat";
 import type { Api, Context, Model } from "@earendil-works/pi-ai/compat";
+import { runAgentTurn } from "./agent.ts";
+import { loadMergedConfig } from "./config.ts";
 import { ExtensionManager } from "./extensions.ts";
 import { FlavourEngine } from "./flavour.ts";
 import type { FlavourRunReport } from "./flavour.ts";
@@ -14,34 +19,35 @@ import {
   diffSnapshots,
   HarnessStore,
 } from "./harness.ts";
-import { loadMergedConfig } from "./config.ts";
+import { applySetupChoices } from "./setup.ts";
+import { truncateOutput } from "./tools.ts";
 import type {
   ChatMessage,
   ChatOptions,
   FlavourMode,
   HarnessComponent,
   HarnessPlugin,
+  HarnessSnapshot,
   LLMProvider,
   LLMResponse,
   ToolCall,
   ToolDefinition,
 } from "./types.ts";
 
+const execFileAsync = promisify(execFile);
+
 /**
- * Adapts Pi's active model + ModelRegistry credentials into hi2's LLMProvider interface
- * so Flavour automatically works with all 25+ Pi providers and OAuth logins.
+ * Adapts Pi's active model + ModelRegistry.complete() into hi2's LLMProvider interface
+ * so Flavour automatically supports OAuth refresh, custom baseUrls, proxy headers, and all 25+ Pi providers.
  */
 export class PiModelAdapter implements LLMProvider {
   readonly config;
   private readonly model: Model<Api>;
-  private readonly getAuth: () => Promise<{ apiKey?: string; headers?: Record<string, string> }>;
+  private readonly modelRegistry: ExtensionContext["modelRegistry"];
 
-  constructor(
-    model: Model<Api>,
-    getAuth: () => Promise<{ apiKey?: string; headers?: Record<string, string> }>
-  ) {
+  constructor(model: Model<Api>, modelRegistry: ExtensionContext["modelRegistry"]) {
     this.model = model;
-    this.getAuth = getAuth;
+    this.modelRegistry = modelRegistry;
     this.config = {
       provider: "openai" as const,
       model: `${model.provider}:${model.id}`,
@@ -53,7 +59,6 @@ export class PiModelAdapter implements LLMProvider {
     tools: ToolDefinition[],
     options?: ChatOptions
   ): Promise<LLMResponse> {
-    const auth = await this.getAuth();
     const systemPrompt = messages
       .filter((m) => m.role === "system")
       .map((m) => m.content)
@@ -120,9 +125,8 @@ export class PiModelAdapter implements LLMProvider {
       tools: piTools,
     };
 
-    const res = await completeSimple(this.model, context, {
-      apiKey: auth.apiKey,
-      headers: auth.headers,
+    // Uses Pi's ModelRegistry.complete() directly for full OAuth / custom baseUrl / header handling
+    const res = await this.modelRegistry.complete(this.model, context, {
       signal: options?.signal,
     });
 
@@ -173,6 +177,10 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
         type: "string",
         default: opts?.defaultFlavourMode || "auto",
       });
+      pi.registerFlag("flavour-model", {
+        description: "Dedicated provider/model for Flavour probing & composing",
+        type: "string",
+      });
       pi.registerFlag("no-flavour", {
         description: "Disable Harness² Flavour self-evolution for this run",
         type: "boolean",
@@ -180,6 +188,10 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
       });
       pi.registerFlag("flavour-verify", {
         description: "Objective verifier command run inside Flavour probes",
+        type: "string",
+      });
+      pi.registerFlag("verify", {
+        description: "Alias for --flavour-verify",
         type: "string",
       });
       pi.registerFlag("flavour-rounds", {
@@ -201,6 +213,7 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
       let lastPromptText = "";
       let turnToolErrors = 0;
       let turnToolCalls = 0;
+      let flavourModelSpec: string | undefined;
 
       const ensureInit = async (cwd: string) => {
         if (store && flavour && extManager && store.workspaceDir === cwd) return;
@@ -211,9 +224,10 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
 
         const flagMode = pi.getFlag("flavour-mode") as FlavourMode | undefined;
         const flagNoFlavour = Boolean(pi.getFlag("no-flavour"));
-        const flagVerify = pi.getFlag("flavour-verify") as string | undefined;
+        const flagVerify = (pi.getFlag("flavour-verify") || pi.getFlag("verify")) as string | undefined;
         const flagRounds = Number(pi.getFlag("flavour-rounds")) || userCfg.flavourRounds || 1;
         const flagCandidates = Number(pi.getFlag("flavour-candidates")) || userCfg.flavourCandidates || 2;
+        flavourModelSpec = (pi.getFlag("flavour-model") as string | undefined) || userCfg.flavourModel;
 
         flavour = new FlavourEngine(cwd, {
           enabled: !flagNoFlavour,
@@ -233,19 +247,157 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
         });
       };
 
-      const makeProviderFromCtx = (ctx: ExtensionContext): LLMProvider | null => {
-        if (!ctx.model) return null;
-        const model = ctx.model;
-        return new PiModelAdapter(model, async () => {
-          const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-          if (!auth.ok) return {};
-          return { apiKey: auth.apiKey, headers: auth.headers };
-        });
+      const makeProviderFromCtx = (ctx: ExtensionContext, preferFlavourModel = false): LLMProvider | null => {
+        let model = ctx.model;
+        if (preferFlavourModel && flavourModelSpec) {
+          const sep = flavourModelSpec.includes("/") ? "/" : ":";
+          const idx = flavourModelSpec.indexOf(sep);
+          if (idx > 0) {
+            const prov = flavourModelSpec.slice(0, idx).trim();
+            const id = flavourModelSpec.slice(idx + 1).trim();
+            const piProv = prov === "gemini" ? "google" : prov;
+            const resolved = ctx.modelRegistry.getModelOfType("chat", piProv, id);
+            if (resolved) model = resolved;
+          }
+        }
+        if (!model) return null;
+        return new PiModelAdapter(model, ctx.modelRegistry);
       };
 
-      // 1. Session Start: initialize Harness² store & subtle Pi status bar indicator
+      /**
+       * Keeps Pi's default 4-tool surface pure, dynamically activating `run_script`
+       * and `delegate_subagent` ONLY when Harness² actually defines scripts or subagents.
+       */
+      const syncDynamicHarnessTools = (snapshot: HarnessSnapshot) => {
+        const active = new Set(pi.getActiveTools());
+        const hasScripts = Object.keys(snapshot.scripts).length > 0;
+        const hasSubagents = Object.keys(snapshot.subagents).length > 0;
+        let changed = false;
+
+        if (hasScripts && !active.has("run_script")) {
+          active.add("run_script");
+          changed = true;
+        } else if (!hasScripts && active.has("run_script")) {
+          active.delete("run_script");
+          changed = true;
+        }
+
+        if (hasSubagents && !active.has("delegate_subagent")) {
+          active.add("delegate_subagent");
+          changed = true;
+        } else if (!hasSubagents && active.has("delegate_subagent")) {
+          active.delete("delegate_subagent");
+          changed = true;
+        }
+
+        if (changed) pi.setActiveTools([...active]);
+      };
+
+      // Register Harness² `run_script` tool (inactive by default until scripts exist)
+      pi.registerTool({
+        name: "run_script",
+        label: "Run Script",
+        description: "Execute a helper script stored in the Harness² scripts component (.hi2/harness/scripts/).",
+        defaultActive: false,
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Script filename inside .hi2/harness/scripts." },
+            args: { type: "string", description: "Optional command-line arguments." },
+          },
+          required: ["name"],
+        } as never,
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          await ensureInit(ctx.cwd);
+          const p = params as { name: string; args?: string };
+          const snap = await store!.load();
+          const scriptContent = snap.scripts[p.name];
+          if (!scriptContent) {
+            return {
+              content: [{ type: "text", text: `Script "${p.name}" not found in .hi2/harness/scripts.` }],
+              details: { error: true },
+            };
+          }
+          const scriptPath = path.join(store!.harnessDir, "scripts", p.name);
+          await fs.mkdir(path.dirname(scriptPath), { recursive: true });
+          await fs.writeFile(scriptPath, scriptContent, { mode: 0o755 });
+          const ext = path.extname(p.name).toLowerCase();
+          const runner =
+            ext === ".ts" || ext === ".js" || ext === ".mjs"
+              ? process.execPath
+              : ext === ".py"
+                ? "python3"
+                : process.env.SHELL || "/bin/sh";
+          const extraArgs = (p.args || "").trim();
+          const cmdArgs = extraArgs ? [scriptPath, ...extraArgs.split(/\s+/)] : [scriptPath];
+          try {
+            const { stdout, stderr } = await execFileAsync(runner, cmdArgs, {
+              cwd: ctx.cwd,
+              timeout: 30_000,
+              maxBuffer: 2 * 1024 * 1024,
+              signal,
+            });
+            const combined = [stdout, stderr ? `[stderr]\n${stderr}` : ""].filter(Boolean).join("\n");
+            return { content: [{ type: "text", text: truncateOutput(combined || "(no output)") }], details: {} };
+          } catch (err) {
+            const e = err as { stdout?: string; stderr?: string; message?: string };
+            return {
+              content: [{ type: "text", text: truncateOutput([e.stdout, e.stderr, e.message].filter(Boolean).join("\n")) }],
+              details: { error: true },
+            };
+          }
+        },
+      });
+
+      // Register Harness² `delegate_subagent` tool (inactive by default until subagents exist)
+      pi.registerTool({
+        name: "delegate_subagent",
+        label: "Delegate Subagent",
+        description: "Delegate a focused subtask to a specialized Harness² subagent defined in .hi2/harness/subagents/.",
+        defaultActive: false,
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Subagent name defined in .hi2/harness/subagents." },
+            task: { type: "string", description: "Clear task description for the subagent." },
+          },
+          required: ["name", "task"],
+        } as never,
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          await ensureInit(ctx.cwd);
+          const p = params as { name: string; task: string };
+          const snap = await store!.load();
+          const spec = snap.subagents[p.name];
+          if (!spec) {
+            return {
+              content: [{ type: "text", text: `Subagent "${p.name}" not found in .hi2/harness/subagents.` }],
+              details: { error: true },
+            };
+          }
+          const provider = makeProviderFromCtx(ctx);
+          if (!provider) {
+            return { content: [{ type: "text", text: "No active model available for subagent." }], details: { error: true } };
+          }
+          const res = await runAgentTurn({
+            provider,
+            workspaceDir: ctx.cwd,
+            harnessDir: store!.harnessDir,
+            snapshot: { ...snap, system_prompt: spec.systemPrompt, subagents: {} },
+            userInput: p.task,
+            maxSteps: spec.maxSteps ?? 6,
+            allowedTools: spec.tools,
+            signal,
+          });
+          return { content: [{ type: "text", text: res.output }], details: { steps: res.steps, succeeded: res.succeeded } };
+        },
+      });
+
+      // 1. Session Start: initialize Harness² store, sync dynamic tools & subtle Pi status bar indicator
       pi.on("session_start", async (_event, ctx) => {
         await ensureInit(ctx.cwd);
+        if (store) {
+          syncDynamicHarnessTools(await store.load());
+        }
         if (flavour?.config.enabled) {
           ctx.ui.setStatus("flavour", `✦ flavour:${flavour.config.mode}`);
         }
@@ -261,7 +413,7 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
         lastReports = [];
         lastPromptText = event.messageType === "user" ? event.prompt : "";
 
-        const provider = makeProviderFromCtx(ctx);
+        const provider = makeProviderFromCtx(ctx, true);
         let snapshot = await store.load();
         let retrievedLessons: string[] = [];
 
@@ -286,7 +438,9 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
           }
         }
 
-        // Compile Harness² components (excluding default boilerplate system_prompt so Pi's prompt stays intact)
+        syncDynamicHarnessTools(snapshot);
+
+        // Compile Harness² components (keeping Pi's native system_prompt intact)
         const harnessOverlay = compileSystemPrompt({
           ...snapshot,
           system_prompt: "",
@@ -317,13 +471,17 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
           step: turnToolCalls,
           messages: [],
         };
-        const call: ToolCall = {
+        let call: ToolCall = {
           id: event.toolCallId,
           name: event.toolName,
           arguments: (event.input as Record<string, unknown>) || {},
         };
         for (const plugin of loadedPlugins) {
           const decision = await plugin.beforeTool?.(pluginCtx, call);
+          if (decision?.call?.arguments && event.input && typeof event.input === "object") {
+            call = decision.call;
+            Object.assign(event.input as Record<string, unknown>, decision.call.arguments);
+          }
           if (decision?.block) {
             turnToolErrors++;
             return { block: true, reason: decision.reason || `Blocked by Harness² plugin ${plugin.name}` };
@@ -390,6 +548,7 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
 
         const rb = await flavour.checkAutoRollback(store, lastReports, liveResult);
         if (rb.rolledBack) {
+          syncDynamicHarnessTools(await store.load());
           ctx.ui.notify(rb.reason || "Flavour auto-rolled back harness.", "warning");
           ctx.ui.setStatus("flavour", `✦ flavour:${flavour.config.mode}`);
           return;
@@ -397,7 +556,7 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
 
         const lastReport = lastReports[lastReports.length - 1];
         if (lastReport?.effectiveMode === "light" && lastPromptText.trim()) {
-          const provider = makeProviderFromCtx(ctx);
+          const provider = makeProviderFromCtx(ctx, true);
           if (provider) {
             await flavour
               .distillAfterLightTurn({
@@ -416,7 +575,7 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
         );
       });
 
-      // 5. Native Pi TUI Slash Commands: /flavour, /harness, /ext
+      // 5. Native Pi TUI Slash Commands: /flavour, /harness, /ext, /setup
       pi.registerCommand("flavour", {
         description: "Inspect or configure Harness² Flavour self-evolution",
         handler: async (args, ctx) => {
@@ -453,7 +612,7 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
 
           if (!sub || sub === "status") {
             ctx.ui.notify(
-              `Flavour: ${flavour.config.enabled ? flavour.config.mode : "off"} · rounds=${flavour.config.rounds} · candidates=${flavour.config.candidates} · verify=${flavour.config.verifyCommand || "off"}`,
+              `Flavour: ${flavour.config.enabled ? flavour.config.mode : "off"} · rounds=${flavour.config.rounds} · candidates=${flavour.config.candidates} · model=${flavourModelSpec || "inherit"} · verify=${flavour.config.verifyCommand || "off"}`,
               "info"
             );
           } else if (sub === "on") {
@@ -468,6 +627,9 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
             flavour.config.mode = val;
             ctx.ui.setStatus("flavour", `✦ flavour:${val}`);
             ctx.ui.notify(`Flavour mode → ${val}`, "info");
+          } else if (sub === "model") {
+            flavourModelSpec = !val || val === "inherit" ? undefined : val;
+            ctx.ui.notify(`Flavour model → ${flavourModelSpec || "inherit"}`, "info");
           } else if (sub === "verify") {
             flavour.config.verifyCommand = !val || val === "off" ? undefined : val;
             ctx.ui.notify(`Flavour verify → ${flavour.config.verifyCommand || "off"}`, "info");
@@ -480,9 +642,10 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
             }
           } else if (sub === "rollback") {
             const restored = await store.rollback(val || undefined);
+            if (restored) syncDynamicHarnessTools(restored.snapshot);
             ctx.ui.notify(restored ? `Rolled back to ${restored.id} (${restored.reason}).` : "No snapshot found.", "info");
           } else if (sub === "compact") {
-            const provider = makeProviderFromCtx(ctx);
+            const provider = makeProviderFromCtx(ctx, true);
             if (!provider) {
               ctx.ui.notify("Select a model first to compact harness.", "warning");
               return;
@@ -512,10 +675,15 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
             );
           } else if (sub === "reset") {
             await store.saveSnapshot("pre-reset");
-            await store.save(createDefaultSnapshot());
+            const def = createDefaultSnapshot();
+            await store.save(def);
+            syncDynamicHarnessTools(def);
             ctx.ui.notify("Reset Harness² components to defaults (snapshot saved).", "info");
           } else {
-            ctx.ui.notify("Usage: /flavour [status|mode <auto|full|light>|diff|rollback|compact|log|exp|verify|on|off|reset]", "info");
+            ctx.ui.notify(
+              "Usage: /flavour [status|mode <auto|full|light>|model <spec|inherit>|diff|rollback|compact|log|exp|verify|on|off|reset]",
+              "info"
+            );
           }
         },
       });
@@ -568,10 +736,12 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
             } else if (action === "install" && target) {
               const rec = await extManager.install(target);
               loadedPlugins = await store.loadPlugins();
+              syncDynamicHarnessTools(await store.load());
               ctx.ui.notify(`Installed ${rec.name}@${rec.version} (${rec.components.length} files)`, "info");
             } else if (action === "remove" && target) {
               const ok = await extManager.remove(target);
               loadedPlugins = await store.loadPlugins();
+              syncDynamicHarnessTools(await store.load());
               ctx.ui.notify(ok ? `Removed ${target}` : `Not installed: ${target}`, "info");
             } else {
               ctx.ui.notify("Usage: /ext <search|install|list|remove> [arg]", "info");
@@ -579,6 +749,53 @@ export function createHi2Builtin(opts?: Hi2BuiltinOptions): InlineExtension {
           } catch (err) {
             ctx.ui.notify(`Extension error: ${(err as Error).message}`, "error");
           }
+        },
+      });
+
+      // Native Pi TUI /setup command using Pi's dialog primitives (safe inside raw-mode TUI)
+      pi.registerCommand("setup", {
+        description: "Reconfigure default provider, model, API key, and Flavour mode",
+        handler: async (_args, ctx) => {
+          if (!ctx.hasUI) {
+            ctx.ui.notify("Run `hi2 setup` from your terminal to configure interactively.", "info");
+            return;
+          }
+          const provider = await ctx.ui.select("Select default provider", [
+            "anthropic",
+            "gemini",
+            "openai",
+            "openrouter",
+            "deepseek",
+            "groq",
+            "mistral",
+            "xai",
+            "ollama",
+          ]);
+          if (!provider) return;
+          const model = await ctx.ui.input("Default model ID (leave blank for preset default)", "");
+          const apiKey =
+            provider === "ollama"
+              ? undefined
+              : await ctx.ui.input(`API key for ${provider} (leave blank to keep existing / use /login OAuth)`, "");
+          const mode = (await ctx.ui.select("Flavour self-evolution mode", ["auto", "full", "light"])) as
+            | FlavourMode
+            | undefined;
+          if (!mode) return;
+
+          const state = await applySetupChoices({
+            provider,
+            model: model || "",
+            apiKey: apiKey || undefined,
+            flavourMode: mode,
+          });
+          if (flavour) {
+            flavour.config.mode = state.flavourMode;
+            ctx.ui.setStatus("flavour", `✦ flavour:${state.flavourMode}`);
+          }
+          ctx.ui.notify(
+            `Saved setup: ${state.defaultProvider}:${state.defaultModel} · flavour=${state.flavourMode}`,
+            "info"
+          );
         },
       });
     },

@@ -108,7 +108,8 @@ export function applyEditsToSnapshot(base: HarnessSnapshot, edits: HarnessEdit[]
       case "skills":
       case "scripts":
       case "plugins": {
-        const key = sanitizeName(edit.name || "default");
+        let key = sanitizeName(edit.name || "default");
+        if (edit.component === "skills" && key.endsWith(".md")) key = key.slice(0, -3);
         if (edit.action === "delete") {
           delete next[edit.component][key];
         } else if (edit.action === "append") {
@@ -121,7 +122,8 @@ export function applyEditsToSnapshot(base: HarnessSnapshot, edits: HarnessEdit[]
       }
 
       case "subagents": {
-        const key = sanitizeName(edit.name || "helper");
+        let key = sanitizeName(edit.name || "helper");
+        if (key.endsWith(".json")) key = key.slice(0, -5);
         if (edit.action === "delete") {
           delete next.subagents[key];
         } else {

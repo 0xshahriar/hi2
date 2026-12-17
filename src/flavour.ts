@@ -908,6 +908,32 @@ export async function createIsolatedProbeWorkspace(
       timeout: 10_000,
       env: gitEnv,
     });
+
+    // Overlay any uncommitted working-tree changes so probes see the user's current edits, not stale HEAD
+    try {
+      const { stdout: statusOut } = await execFileAsync("git", ["status", "--porcelain"], {
+        cwd: repoRoot,
+        timeout: 5000,
+        env: gitEnv,
+      });
+      for (const line of statusOut.split(/\r?\n/)) {
+        if (line.length < 4) continue;
+        const code = line.slice(0, 2);
+        const rel = line.slice(3).trim().replace(/^"(.*)"$/, "$1");
+        if (!rel || rel.startsWith(".hi2/") || rel.startsWith("node_modules/")) continue;
+        const src = path.join(repoRoot, rel);
+        const dst = path.join(probeDir, rel);
+        if (code.includes("D")) {
+          await fs.rm(dst, { recursive: true, force: true }).catch(() => {});
+        } else {
+          await fs.mkdir(path.dirname(dst), { recursive: true }).catch(() => {});
+          await fs.cp(src, dst, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    } catch {
+      // Non-fatal; HEAD worktree is still valid
+    }
+
     return {
       dir: probeDir,
       usedWorktree: true,

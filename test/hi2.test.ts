@@ -738,3 +738,90 @@ test("12. Real Pi Coding Agent runtime boots cleanly with native Harness² Flavo
   });
   assert.match(stdout, /AI coding assistant with read, bash, edit, write tools/);
 });
+
+test("13. Regression checks: skill/subagent key normalization + Pi builtin tools/commands/flags + PiModelAdapter", async () => {
+  // 1. Skill .md and subagent .json key normalization
+  const base = applyEditsToSnapshot(
+    {
+      system_prompt: "",
+      guardrails: "",
+      memory: "",
+      tool_guidance: "",
+      skills: {},
+      scripts: {},
+      subagents: {},
+      plugins: {},
+    },
+    [
+      { component: "skills", name: "tdd.md", action: "replace", content: "Write tests first.", rationale: "add" },
+      {
+        component: "subagents",
+        name: "reviewer.json",
+        action: "replace",
+        content: JSON.stringify({ name: "reviewer", description: "Reviews code", systemPrompt: "Review." }),
+        rationale: "add",
+      },
+    ]
+  );
+  assert.equal(base.skills.tdd, "Write tests first.");
+  assert.equal(base.subagents.reviewer.description, "Reviews code");
+
+  const deleted = applyEditsToSnapshot(base, [
+    { component: "skills", name: "tdd", action: "delete", rationale: "remove" },
+    { component: "subagents", name: "reviewer", action: "delete", rationale: "remove" },
+  ]);
+  assert.equal(deleted.skills.tdd, undefined);
+  assert.equal(deleted.subagents.reviewer, undefined);
+
+  // 2. Verify createHi2Builtin registers all expected Pi flags, tools, and slash commands
+  const { createHi2Builtin, PiModelAdapter } = await import("../src/index.ts");
+  const builtin = createHi2Builtin() as { factory: (pi: unknown) => Promise<void> };
+  const flags: string[] = [];
+  const tools: Array<{ name: string; defaultActive?: boolean }> = [];
+  const commands: string[] = [];
+  const events: string[] = [];
+
+  await builtin.factory({
+    registerFlag: (name: string) => flags.push(name),
+    registerTool: (def: { name: string; defaultActive?: boolean }) => tools.push(def),
+    registerCommand: (name: string) => commands.push(name),
+    on: (ev: string) => events.push(ev),
+    getFlag: () => undefined,
+    getActiveTools: () => ["read", "bash", "edit", "write"],
+    setActiveTools: () => {},
+  });
+
+  assert.deepEqual(flags.sort(), [
+    "flavour-candidates",
+    "flavour-mode",
+    "flavour-model",
+    "flavour-rounds",
+    "flavour-verify",
+    "no-flavour",
+    "verify",
+  ]);
+  assert.deepEqual(commands.sort(), ["ext", "flavour", "harness", "setup"]);
+  assert.deepEqual(
+    tools.map((t) => `${t.name}:${t.defaultActive}`).sort(),
+    ["delegate_subagent:false", "run_script:false"]
+  );
+  assert.deepEqual(events.sort(), ["agent_end", "before_agent_start", "session_start", "tool_call", "tool_result"]);
+
+  // 3. Verify PiModelAdapter delegates to modelRegistry.complete()
+  let completeCalled = false;
+  const fakeModel = { id: "test-model", provider: "google", api: "google-generative-ai" } as never;
+  const fakeRegistry = {
+    complete: async () => {
+      completeCalled = true;
+      return {
+        content: [{ type: "text", text: "ok from registry" }],
+        usage: { input: 12, output: 8 },
+      };
+    },
+  } as never;
+  const adapter = new PiModelAdapter(fakeModel, fakeRegistry);
+  const res = await adapter.chat([{ role: "user", content: "hi" }], []);
+  assert.equal(completeCalled, true);
+  assert.equal(res.content, "ok from registry");
+  assert.equal(res.usage?.inputTokens, 12);
+});
